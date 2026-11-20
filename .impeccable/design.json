@@ -1,0 +1,177 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-11-16T14:36:00+07:00",
+  "title": "Design System: Smart Fridge Guard",
+  "extensions": {
+    "colorMeta": {
+      "arctic-cyan": {
+        "role": "primary",
+        "displayName": "Arctic Cyan",
+        "canonical": "#0e7490",
+        "tonalRamp": ["#062630", "#083c4c", "#0b5d74", "#0e7490", "#0891b2", "#22d3ee", "#88e7f6", "#e0f2f7"]
+      },
+      "frost-ground": {
+        "role": "neutral",
+        "displayName": "Frost Ground",
+        "canonical": "#f3f6f8",
+        "tonalRamp": ["#0b1117", "#121a22", "#243240", "#475569", "#94a3b8", "#d4dfe7", "#eaf0f4", "#f3f6f8"]
+      },
+      "status-ok": {
+        "role": "semantic",
+        "displayName": "Operational OK",
+        "canonical": "#047857",
+        "tonalRamp": ["#06231b", "#0c2b23", "#175443", "#047857", "#10b981", "#34d399", "#a7dfc6", "#e6f6ef"]
+      },
+      "status-warn": {
+        "role": "semantic",
+        "displayName": "Operational Warning",
+        "canonical": "#b45309",
+        "tonalRamp": ["#2c200b", "#4c3610", "#664912", "#b45309", "#d97706", "#fbbf24", "#f3cf87", "#fef3dc"]
+      },
+      "status-alert": {
+        "role": "semantic",
+        "displayName": "Operational Alert",
+        "canonical": "#b91c1c",
+        "tonalRamp": ["#311216", "#4f1a20", "#6f232b", "#b91c1c", "#dc2626", "#f87171", "#f5b3b3", "#fde8e8"]
+      }
+    },
+    "typographyMeta": {
+      "headline": {
+        "displayName": "Status Headline",
+        "purpose": "Primary fridge health statement inside StatusHero."
+      },
+      "title": {
+        "displayName": "Section Title",
+        "purpose": "Chart, Event Timeline, and System Health headings."
+      },
+      "body": {
+        "displayName": "Operational Body",
+        "purpose": "Supporting explanations, timeline details, and empty states."
+      },
+      "label": {
+        "displayName": "Telemetry Label",
+        "purpose": "Field tags, axis labels, and badge text."
+      },
+      "data-mono": {
+        "displayName": "Telemetry Mono",
+        "purpose": "Packet sequence numbers, RSSI, latency, and clock timestamps."
+      }
+    },
+    "shadows": [
+      {
+        "name": "surface-light",
+        "value": "0 1px 2px rgba(15, 23, 42, 0.05)",
+        "purpose": "Subtle grounding under 1px-bordered light panels."
+      },
+      {
+        "name": "surface-dark",
+        "value": "0 1px 3px rgba(0, 0, 0, 0.35)",
+        "purpose": "Subtle grounding under 1px-bordered dark panels."
+      }
+    ],
+    "motion": [
+      {
+        "name": "packet-flash",
+        "value": "550ms cubic-bezier(0.22, 1, 0.36, 1)",
+        "purpose": "Brief cyan tint flash on primary temperature strip when a new shadow packet arrives."
+      },
+      {
+        "name": "control-transition",
+        "value": "150ms ease-out",
+        "purpose": "Color and surface state transitions on buttons and toggles."
+      }
+    ],
+    "breakpoints": [
+      { "name": "mobile", "value": "360px" },
+      { "name": "sm", "value": "640px" },
+      { "name": "lg", "value": "1024px" },
+      { "name": "max-wrap", "value": "1360px" }
+    ]
+  },
+  "components": [
+    {
+      "name": "Primary Action Button",
+      "kind": "button",
+      "refersTo": "button-primary",
+      "description": "44px minimum height button for fan actuation.",
+      "html": "<button class=\"ds-btn-primary\">เปิดพัดลม (30 วิ)</button>",
+      "css": ".ds-btn-primary { display: inline-flex; align-items: center; justify-content: center; min-height: 44px; padding: 10px 14px; border: none; border-radius: 10px; background: #0e7490; color: #ffffff; font-family: 'IBM Plex Sans Thai', sans-serif; font-size: 14px; font-weight: 600; cursor: pointer; transition: background-color 150ms ease-out; } .ds-btn-primary:hover { background: #0b5d74; } .ds-btn-primary:focus-visible { outline: 2px solid #0e7490; outline-offset: 2px; }"
+    },
+    {
+      "name": "Secondary Control Button",
+      "kind": "button",
+      "refersTo": "button-secondary",
+      "description": "44px hairline-bordered secondary action button (Export CSV, Theme, Mock Controls).",
+      "html": "<button class=\"ds-btn-secondary\">Export CSV (12)</button>",
+      "css": ".ds-btn-secondary { display: inline-flex; align-items: center; justify-content: center; min-height: 44px; padding: 10px 14px; border: 1px solid #b8c8d4; border-radius: 10px; background: #ffffff; color: #0f172a; font-family: 'IBM Plex Sans Thai', sans-serif; font-size: 12px; font-weight: 600; cursor: pointer; transition: background-color 150ms ease-out; } .ds-btn-secondary:hover { background: #eaf0f4; } .ds-btn-secondary:focus-visible { outline: 2px solid #0e7490; outline-offset: 2px; }"
+    },
+    {
+      "name": "Surface Panel",
+      "kind": "card",
+      "refersTo": "surface-panel",
+      "description": "Primary 1px-bordered operational card container.",
+      "html": "<div class=\"ds-panel\"><strong>ประตู (Door)</strong><p>ปิดอยู่ · 12 วิ</p></div>",
+      "css": ".ds-panel { background: #ffffff; border: 1px solid #d4dfe7; border-radius: 14px; padding: 16px; color: #0f172a; box-shadow: 0 1px 2px rgba(15, 23, 42, 0.05); font-family: 'IBM Plex Sans Thai', sans-serif; } .ds-panel strong { font-size: 12px; font-weight: 500; color: #475569; } .ds-panel p { margin: 8px 0 0; font-size: 18px; font-weight: 700; font-variant-numeric: tabular-nums; }"
+    },
+    {
+      "name": "Status Badge",
+      "kind": "chip",
+      "refersTo": "surface-inset",
+      "description": "Semantic operational state pill paired with clear status text.",
+      "html": "<span class=\"ds-badge-ok\">OK · ตู้เย็นทำงานปกติ</span>",
+      "css": ".ds-badge-ok { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 8px; border: 1px solid #a7dfc6; background: #e6f6ef; color: #047857; font-family: 'IBM Plex Sans Thai', sans-serif; font-size: 12px; font-weight: 700; }"
+    },
+    {
+      "name": "Cold-Chain Hop Node",
+      "kind": "custom",
+      "refersTo": "surface-inset",
+      "description": "Signature 3-hop topology tile linking ESP-NOW Nodes, Gateway, and NETPIE latency.",
+      "html": "<div class=\"ds-hop\"><span class=\"ds-hop-title\">ESP-NOW Nodes</span><span class=\"ds-hop-meta\">A#125 · B#462</span></div>",
+      "css": ".ds-hop { display: flex; flex-direction: column; gap: 2px; padding: 10px 12px; border-radius: 10px; border: 1px solid #d4dfe7; background: #eaf0f4; color: #0f172a; font-family: 'IBM Plex Sans Thai', sans-serif; } .ds-hop-title { font-size: 12px; font-weight: 600; } .ds-hop-meta { font-family: 'IBM Plex Mono', monospace; font-size: 12px; font-variant-numeric: tabular-nums; color: #475569; }"
+    }
+  ],
+  "narrative": {
+    "northStar": "The Cold-Chain Instrument",
+    "overview": "Smart Fridge Guard is an operational telemetry interface built for immediate, three-second cold-chain triage on mobile phones and packet-level verification during laptop demos. It pairs cool Arctic slate surfaces with crisp `1px` structural hairlines and tabular numeric alignment so live sensor updates read cleanly without visual vibration or decorative clutter.\n\nBoth light mode (default daytime kitchen/lab) and dark mode (low-light bench monitoring) obey the same restrained hierarchy. Color is strictly functional: neutral surfaces carry layout structure, Arctic Cyan marks interactive controls and the primary food-temperature series, and emerald/amber/crimson are reserved exclusively for operational health states (`OK`, `WARNING`, `ALERT`).",
+    "keyCharacteristics": [
+      "Cool Arctic slate neutrals (`#f3f6f8` light / `#0b1117` dark) with zero violet or lavender hues",
+      "Tabular numeric precision (`tabular-nums`) across all temperatures, timers, `seq` counters, and latency readouts",
+      "Dual-mode accessibility: every state pairs semantic color with an explicit Lucide icon and Thai/English label",
+      "Mobile-first single column (`360px`) scaling cleanly into an asymmetric `5 / 7` 12-column operational workspace (`>= 1024px`)"
+    ],
+    "rules": [
+      {
+        "name": "The Semantic Isolation Rule",
+        "body": "Emerald, amber, and crimson are strictly reserved for live operational state and threshold warnings—never used as brand decoration or static card accents.",
+        "section": "colors"
+      },
+      {
+        "name": "The Zero-Violet Rule",
+        "body": "No hue in the violet/lavender spectrum appears anywhere in surfaces, accents, charts, or status badges.",
+        "section": "colors"
+      },
+      {
+        "name": "The Tabular Lock Rule",
+        "body": "Every live-updating number (`°C`, `s`, `seq`, `ms`, `%`, `dBm`, `HH:MM:SS`) uses `font-variant-numeric: tabular-nums` so digits never shift horizontally during live updates.",
+        "section": "typography"
+      },
+      {
+        "name": "The Two-Level Box Rule",
+        "body": "Panels hold at most one recessed inset layer (`surface-panel` → `surface-inset`); never nest cards three levels deep.",
+        "section": "elevation"
+      }
+    ],
+    "dos": [
+      "Do keep every interactive button, toggle, and segmented option at `min-height: 44px`.",
+      "Do pair every color state with a crisp Lucide SVG icon and explicit Thai/English label.",
+      "Do format every live sensor value, timer, and sequence counter with `tabular-nums`.",
+      "Do mark simulated telemetry visibly with the `MOCK DATA` pill in the top utility bar."
+    ],
+    "donts": [
+      "Don't add eyebrows/kickers above headings, gradient text, or violet/lavender tints.",
+      "Don't replace Lucide SVG icons with emoji glyphs inside UI controls or status cards.",
+      "Don't use colored borders thicker than `1px` on cards or alerts.",
+      "Don't fabricate Phase 2 AI values when `pred_recovery_s === -1`."
+    ]
+  }
+}

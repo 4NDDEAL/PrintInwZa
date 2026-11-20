@@ -1,0 +1,110 @@
+{
+  "t_air": {
+    "type": "number",
+    "feed": true
+  },
+  "t_food": {
+    "type": "number",
+    "feed": true
+  },
+  "light": {
+    "type": "number",
+    "feed": true
+  },
+  "door": {
+    "type": "number",
+    "feed": true
+  },
+  "door_open_s": {
+    "type": "number",
+    "feed": true
+  },
+  "vib": {
+    "type": "number",
+    "feed": true
+  },
+  "comp": {
+    "type": "number",
+    "feed": true
+  },
+  "fan": {
+    "type": "number",
+    "feed": true
+  },
+  "room_t": {
+    "type": "number",
+    "feed": true
+  },
+  "room_h": {
+    "type": "number",
+    "feed": true
+  },
+  "pir": {
+    "type": "number",
+    "feed": false
+  },
+  "pred_recovery_s": {
+    "type": "number",
+    "feed": false
+  },
+  "anomaly": {
+    "type": "number",
+    "feed": false
+  },
+  "alert": {
+    "type": "string",
+    "feed": false
+  },
+  "seq_a": {
+    "type": "number",
+    "feed": false
+  },
+  "seq_b": {
+    "type": "number",
+    "feed": false
+  },
+  "age_a_s": {
+    "type": "number",
+    "feed": false
+  },
+  "age_b_s": {
+    "type": "number",
+    "feed": false
+  },
+  "tx_fail_a": {
+    "type": "number",
+    "feed": false
+  },
+  "tx_fail_b": {
+    "type": "number",
+    "feed": false
+  },
+  "pdr_a": {
+    "type": "number",
+    "feed": true
+  },
+  "pdr_b": {
+    "type": "number",
+    "feed": true
+  },
+  "buf": {
+    "type": "number",
+    "feed": true
+  },
+  "rssi": {
+    "type": "number",
+    "feed": true
+  },
+  "uptime_s": {
+    "type": "number",
+    "feed": false
+  },
+  "fw": {
+    "type": "string",
+    "feed": false
+  },
+  "ts": {
+    "type": "number",
+    "feed": false
+  }
+}
