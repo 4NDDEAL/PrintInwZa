@@ -22,7 +22,7 @@
 #define GATEWAY_MAC               {0x38, 0x3E, 0x51, 0x47, 0xF1, 0xB0}
 
 // Hotspot SSID used ONLY to discover which Wi-Fi channel the Gateway is on (no password needed).
-#define WIFI_SSID                 "dontAskAnything"
+#define WIFI_SSID                 "pn"
 #define DEFAULT_WIFI_CHANNEL      1       // Fallback channel if SSID not found during scan
 #define CHANNEL_RESCAN_TIMEOUT_MS 10000UL // Rescan Wi-Fi channel if no ACK received for 10 s
 

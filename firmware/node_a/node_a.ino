@@ -19,24 +19,24 @@
 // Globals & Hardware Instances
 // -----------------------------------------------------------------------------
 static const uint8_t kGatewayMac[6] = GATEWAY_MAC;
-static const uint8_t kZeroAddr[8]   = {0, 0, 0, 0, 0, 0, 0, 0};
+static const uint8_t kZeroAddr[8] = {0, 0, 0, 0, 0, 0, 0, 0};
 static const uint32_t kRetryBackoffs[MAX_TX_RETRIES] = {
-  RETRY_BACKOFF_1_MS, RETRY_BACKOFF_2_MS, RETRY_BACKOFF_3_MS
-};
+    RETRY_BACKOFF_1_MS, RETRY_BACKOFF_2_MS, RETRY_BACKOFF_3_MS};
 
 OneWire oneWire(PIN_ONEWIRE);
 DallasTemperature sensors(&oneWire);
 
-static DeviceAddress addrAir  = DS_ADDR_AIR;
+static DeviceAddress addrAir = DS_ADDR_AIR;
 static DeviceAddress addrFood = DS_ADDR_FOOD;
-static bool hasAirAddr  = false;
+static bool hasAirAddr = false;
 static bool hasFoodAddr = false;
 
 // Thread-safe RX queue between ESP-NOW Wi-Fi callback and loop()
-typedef struct {
+typedef struct
+{
   uint8_t mac[6];
   uint8_t data[64];
-  int     len;
+  int len;
 } RxFrame;
 
 static QueueHandle_t rxQueue = nullptr;
@@ -44,58 +44,59 @@ static QueueHandle_t rxQueue = nullptr;
 // -----------------------------------------------------------------------------
 // Application State
 // -----------------------------------------------------------------------------
-static uint8_t  currentChannel      = DEFAULT_WIFI_CHANNEL;
-static uint16_t txSeq               = 0;
-static uint32_t lastSendMs          = 0;
-static uint32_t lastAckRxMs         = 0;
-static uint32_t lastRescanMs        = 0;
-static uint32_t lastStatsMs         = 0;
+static uint8_t currentChannel = DEFAULT_WIFI_CHANNEL;
+static uint16_t txSeq = 0;
+static uint32_t lastSendMs = 0;
+static uint32_t lastAckRxMs = 0;
+static uint32_t lastRescanMs = 0;
+static uint32_t lastStatsMs = 0;
 
 // Temperature state (non-blocking DS18B20)
-static float    tAirC               = NAN;
-static float    tFoodC              = NAN;
-static bool     tempConverting      = false;
-static uint32_t tempReqMs           = 0;
-static uint32_t lastTempCycleMs     = 0;
-static bool     airWarnedMissing    = false;
-static bool     foodWarnedMissing   = false;
+static float tAirC = NAN;
+static float tFoodC = NAN;
+static bool tempConverting = false;
+static uint32_t tempReqMs = 0;
+static uint32_t lastTempCycleMs = 0;
+static bool airWarnedMissing = false;
+static bool foodWarnedMissing = false;
 
 // LDR state
-static uint16_t ldrRaw              = 0;
-static uint16_t ldrNorm             = 0;
-static uint8_t  lightOn             = 0;
-static uint32_t lastLdrSampleMs     = 0;
-static bool     calibrateMode       = false;
-static uint32_t lastCalPrintMs      = 0;
+static uint16_t ldrRaw = 0;
+static uint16_t ldrNorm = 0;
+static uint8_t lightOn = 0;
+static uint32_t lastLdrSampleMs = 0;
+static bool calibrateMode = false;
+static uint32_t lastCalPrintMs = 0;
 
 // Fan actuator state
-static bool     fanOn               = false;
-static uint32_t fanTurnedOnMs       = 0;
-static uint32_t fanAutoOffMs        = 0;  // 0 means only hard failsafe applies
+static bool fanOn = false;
+static uint32_t fanTurnedOnMs = 0;
+static uint32_t fanAutoOffMs = 0; // 0 means only hard failsafe applies
 
 // De-duplication for incoming FanCmd
-static bool     hasLastFanCmd       = false;
-static uint8_t  lastFanCmdNode      = 0;
-static uint8_t  lastFanCmdType      = 0;
-static uint16_t lastFanCmdSeq       = 0;
+static bool hasLastFanCmd = false;
+static uint8_t lastFanCmdNode = 0;
+static uint8_t lastFanCmdType = 0;
+static uint16_t lastFanCmdSeq = 0;
 
 // Metrics counters
-static uint32_t txOkCount           = 0;
-static uint32_t txFailCount         = 0;
-static uint32_t retryCount          = 0;
-static uint32_t macTxOkCount        = 0;
-static uint32_t macTxFailCount      = 0;
+static uint32_t txOkCount = 0;
+static uint32_t txFailCount = 0;
+static uint32_t retryCount = 0;
+static uint32_t macTxOkCount = 0;
+static uint32_t macTxFailCount = 0;
 
 // Non-blocking ACK / Retry state machine
-typedef struct {
-  bool      active;
-  bool      waitingAck;
-  bool      waitingBackoff;
+typedef struct
+{
+  bool active;
+  bool waitingAck;
+  bool waitingBackoff;
   NodeAData pkt;
-  uint8_t   attempt;      // 0 = initial send, 1..MAX_TX_RETRIES = retries
-  uint32_t  firstTxMs;
-  uint32_t  lastTxMs;
-  uint32_t  nextActionMs;
+  uint8_t attempt; // 0 = initial send, 1..MAX_TX_RETRIES = retries
+  uint32_t firstTxMs;
+  uint32_t lastTxMs;
+  uint32_t nextActionMs;
 } PendingTx;
 
 static PendingTx pendingTx = {};
@@ -103,20 +104,26 @@ static PendingTx pendingTx = {};
 // -----------------------------------------------------------------------------
 // Formatting Helpers (no String concatenation in hot paths)
 // -----------------------------------------------------------------------------
-static void formatMac(const uint8_t *mac, char *out, size_t outSize) {
+static void formatMac(const uint8_t *mac, char *out, size_t outSize)
+{
   snprintf(out, outSize, "%02X:%02X:%02X:%02X:%02X:%02X",
            mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
 }
 
-static void formatAddr(const DeviceAddress addr, char *out, size_t outSize) {
+static void formatAddr(const DeviceAddress addr, char *out, size_t outSize)
+{
   snprintf(out, outSize, "%02X%02X%02X%02X%02X%02X%02X%02X",
            addr[0], addr[1], addr[2], addr[3], addr[4], addr[5], addr[6], addr[7]);
 }
 
-static void formatFloatOrNan(float v, char *out, size_t outSize) {
-  if (isnan(v)) {
+static void formatFloatOrNan(float v, char *out, size_t outSize)
+{
+  if (isnan(v))
+  {
     snprintf(out, outSize, "NAN");
-  } else {
+  }
+  else
+  {
     snprintf(out, outSize, "%.2f", v);
   }
 }
@@ -124,11 +131,14 @@ static void formatFloatOrNan(float v, char *out, size_t outSize) {
 // -----------------------------------------------------------------------------
 // ESP-NOW Callbacks (keep minimal; run in Wi-Fi driver context)
 // -----------------------------------------------------------------------------
-void onEspNowRecv(const esp_now_recv_info_t *info, const uint8_t *data, int len) {
-  if (!info || !data || len <= 0 || len > (int)sizeof(((RxFrame *)0)->data)) {
+void onEspNowRecv(const esp_now_recv_info_t *info, const uint8_t *data, int len)
+{
+  if (!info || !data || len <= 0 || len > (int)sizeof(((RxFrame *)0)->data))
+  {
     return;
   }
-  if (rxQueue == nullptr) {
+  if (rxQueue == nullptr)
+  {
     return;
   }
   RxFrame frame;
@@ -139,20 +149,28 @@ void onEspNowRecv(const esp_now_recv_info_t *info, const uint8_t *data, int len)
 }
 
 #if ESP_ARDUINO_VERSION >= ESP_ARDUINO_VERSION_VAL(3, 3, 0)
-void onEspNowSent(const wifi_tx_info_t *tx_info, esp_now_send_status_t status) {
+void onEspNowSent(const wifi_tx_info_t *tx_info, esp_now_send_status_t status)
+{
   (void)tx_info;
-  if (status == ESP_NOW_SEND_SUCCESS) {
+  if (status == ESP_NOW_SEND_SUCCESS)
+  {
     macTxOkCount++;
-  } else {
+  }
+  else
+  {
     macTxFailCount++;
   }
 }
 #else
-void onEspNowSent(const uint8_t *mac_addr, esp_now_send_status_t status) {
+void onEspNowSent(const uint8_t *mac_addr, esp_now_send_status_t status)
+{
   (void)mac_addr;
-  if (status == ESP_NOW_SEND_SUCCESS) {
+  if (status == ESP_NOW_SEND_SUCCESS)
+  {
     macTxOkCount++;
-  } else {
+  }
+  else
+  {
     macTxFailCount++;
   }
 }
@@ -161,7 +179,8 @@ void onEspNowSent(const uint8_t *mac_addr, esp_now_send_status_t status) {
 // -----------------------------------------------------------------------------
 // Channel Discovery & Peer Setup
 // -----------------------------------------------------------------------------
-static uint8_t discoverGatewayChannel() {
+static uint8_t discoverGatewayChannel()
+{
   uint32_t t0 = millis();
   Serial.printf("[A  %lu] Scanning Wi-Fi for SSID \"%s\"...\n", t0, WIFI_SSID);
 
@@ -169,10 +188,13 @@ static uint8_t discoverGatewayChannel() {
   uint8_t foundCh = 0;
   int32_t bestRssi = -999;
 
-  for (int i = 0; i < n; i++) {
-    if (WiFi.SSID(i) == WIFI_SSID) {
+  for (int i = 0; i < n; i++)
+  {
+    if (WiFi.SSID(i) == WIFI_SSID)
+    {
       int32_t rssi = WiFi.RSSI(i);
-      if (rssi > bestRssi) {
+      if (rssi > bestRssi)
+      {
         bestRssi = rssi;
         foundCh = (uint8_t)WiFi.channel(i);
       }
@@ -180,7 +202,8 @@ static uint8_t discoverGatewayChannel() {
   }
   WiFi.scanDelete();
 
-  if (foundCh > 0) {
+  if (foundCh > 0)
+  {
     Serial.printf("[A  %lu] Found \"%s\" on channel %u (RSSI %ld dBm)\n",
                   millis(), WIFI_SSID, foundCh, (long)bestRssi);
     return foundCh;
@@ -191,15 +214,18 @@ static uint8_t discoverGatewayChannel() {
   return currentChannel;
 }
 
-static bool configureEspNowChannelAndPeer(uint8_t ch) {
+static bool configureEspNowChannelAndPeer(uint8_t ch)
+{
   currentChannel = ch;
   esp_err_t chErr = esp_wifi_set_channel(ch, WIFI_SECOND_CHAN_NONE);
-  if (chErr != ESP_OK) {
+  if (chErr != ESP_OK)
+  {
     Serial.printf("[A  %lu] ERR: esp_wifi_set_channel(%u) failed (%d)\n",
                   millis(), ch, (int)chErr);
   }
 
-  if (esp_now_is_peer_exist(kGatewayMac)) {
+  if (esp_now_is_peer_exist(kGatewayMac))
+  {
     esp_now_del_peer(kGatewayMac);
   }
 
@@ -209,7 +235,8 @@ static bool configureEspNowChannelAndPeer(uint8_t ch) {
   peer.encrypt = false;
 
   esp_err_t peerErr = esp_now_add_peer(&peer);
-  if (peerErr != ESP_OK) {
+  if (peerErr != ESP_OK)
+  {
     Serial.printf("[A  %lu] ERR: esp_now_add_peer failed (%d)\n", millis(), (int)peerErr);
     return false;
   }
@@ -223,19 +250,22 @@ static bool configureEspNowChannelAndPeer(uint8_t ch) {
 // -----------------------------------------------------------------------------
 // DS18B20 Setup & Non-Blocking Polling
 // -----------------------------------------------------------------------------
-static void initDS18B20() {
+static void initDS18B20()
+{
   sensors.begin();
   sensors.setResolution(12);
-  sensors.setWaitForConversion(true);  // One blocking conversion at boot for inventory print
+  sensors.setWaitForConversion(true); // One blocking conversion at boot for inventory print
   sensors.requestTemperatures();
   sensors.setWaitForConversion(false); // Non-blocking from now on
 
   int count = sensors.getDeviceCount();
   Serial.printf("[A  %lu] DS18B20 found %d device(s) on GPIO%d:\n", millis(), count, PIN_ONEWIRE);
 
-  for (int i = 0; i < count; i++) {
+  for (int i = 0; i < count; i++)
+  {
     DeviceAddress addr;
-    if (sensors.getAddress(addr, i)) {
+    if (sensors.getAddress(addr, i))
+    {
       float tempC = sensors.getTempC(addr);
       char addrStr[24];
       formatAddr(addr, addrStr, sizeof(addrStr));
@@ -245,37 +275,49 @@ static void initDS18B20() {
     }
   }
 
-  bool airConfigured  = (memcmp(addrAir, kZeroAddr, 8) != 0);
+  bool airConfigured = (memcmp(addrAir, kZeroAddr, 8) != 0);
   bool foodConfigured = (memcmp(addrFood, kZeroAddr, 8) != 0);
 
-  if (airConfigured) {
+  if (airConfigured)
+  {
     hasAirAddr = true;
-  } else if (count >= 1 && sensors.getAddress(addrAir, 0)) {
+  }
+  else if (count >= 1 && sensors.getAddress(addrAir, 0))
+  {
     hasAirAddr = true;
   }
 
-  if (foodConfigured) {
+  if (foodConfigured)
+  {
     hasFoodAddr = true;
-  } else if (count >= 2 && sensors.getAddress(addrFood, 1)) {
+  }
+  else if (count >= 2 && sensors.getAddress(addrFood, 1))
+  {
     hasFoodAddr = true;
   }
 
-  if (!airConfigured || !foodConfigured) {
+  if (!airConfigured || !foodConfigured)
+  {
     Serial.println("  NOTE: config.h DS_ADDR_AIR/FOOD are zero -> fallback index 0=air, 1=food.");
     Serial.println("  HINT: Hold one probe in your hand; the one that warms up is that probe — copy its address into config.h.");
   }
 
   char aStr[24] = "NONE", fStr[24] = "NONE";
-  if (hasAirAddr)  formatAddr(addrAir, aStr, sizeof(aStr));
-  if (hasFoodAddr) formatAddr(addrFood, fStr, sizeof(fStr));
+  if (hasAirAddr)
+    formatAddr(addrAir, aStr, sizeof(aStr));
+  if (hasFoodAddr)
+    formatAddr(addrFood, fStr, sizeof(fStr));
   Serial.printf("[A  %lu] Assigned probes: air=%s food=%s\n", millis(), aStr, fStr);
 }
 
-static void updateTemperaturesNonBlocking() {
+static void updateTemperaturesNonBlocking()
+{
   uint32_t now = millis();
 
-  if (!tempConverting) {
-    if (now - lastTempCycleMs >= TEMP_POLL_INTERVAL_MS) {
+  if (!tempConverting)
+  {
+    if (now - lastTempCycleMs >= TEMP_POLL_INTERVAL_MS)
+    {
       lastTempCycleMs = now;
       sensors.requestTemperatures();
       tempReqMs = now;
@@ -284,76 +326,104 @@ static void updateTemperaturesNonBlocking() {
     return;
   }
 
-  if (now - tempReqMs < DS18B20_CONV_TIME_MS) {
+  if (now - tempReqMs < DS18B20_CONV_TIME_MS)
+  {
     return;
   }
 
   tempConverting = false;
 
-  if (hasAirAddr) {
+  if (hasAirAddr)
+  {
     float t = sensors.getTempC(addrAir);
-    if (t <= -126.0f || t == DEVICE_DISCONNECTED_C) {
+    if (t <= -126.0f || t == DEVICE_DISCONNECTED_C)
+    {
       tAirC = NAN;
-      if (!airWarnedMissing) {
+      if (!airWarnedMissing)
+      {
         airWarnedMissing = true;
         Serial.printf("[A  %lu] WARN: air DS18B20 disconnected (-127 -> NAN)\n", now);
       }
-    } else {
+    }
+    else
+    {
       tAirC = t;
       airWarnedMissing = false;
     }
-  } else {
+  }
+  else
+  {
     tAirC = NAN;
   }
 
-  if (hasFoodAddr) {
+  if (hasFoodAddr)
+  {
     float t = sensors.getTempC(addrFood);
-    if (t <= -126.0f || t == DEVICE_DISCONNECTED_C) {
+    if (t <= -126.0f || t == DEVICE_DISCONNECTED_C)
+    {
       tFoodC = NAN;
-      if (!foodWarnedMissing) {
+      if (!foodWarnedMissing)
+      {
         foodWarnedMissing = true;
         Serial.printf("[A  %lu] WARN: food DS18B20 disconnected (-127 -> NAN)\n", now);
       }
-    } else {
+    }
+    else
+    {
       tFoodC = t;
       foodWarnedMissing = false;
     }
-  } else {
+  }
+  else
+  {
     tFoodC = NAN;
+  }
+
+  if (isnan(tFoodC) && !isnan(tAirC))
+  {
+    tFoodC = tAirC; // food probe not installed -> mirror air temp
   }
 }
 
 // -----------------------------------------------------------------------------
 // LDR Light Detection (Hysteresis)
 // -----------------------------------------------------------------------------
-static bool updateLdr() {
+static bool updateLdr()
+{
   uint32_t now = millis();
-  if (now - lastLdrSampleMs < LDR_SAMPLE_INTERVAL_MS) {
+  if (now - lastLdrSampleMs < LDR_SAMPLE_INTERVAL_MS)
+  {
     return false;
   }
   lastLdrSampleMs = now;
 
   uint32_t sum = 0;
-  for (int i = 0; i < LDR_SAMPLES; i++) {
+  for (int i = 0; i < LDR_SAMPLES; i++)
+  {
     sum += (uint32_t)analogRead(PIN_LDR);
   }
   ldrRaw = (uint16_t)(sum / LDR_SAMPLES);
   ldrNorm = LDR_INVERT ? (uint16_t)(4095 - ldrRaw) : ldrRaw;
 
   uint8_t prevLight = lightOn;
-  if (!lightOn && ldrNorm >= LDR_ON_THRESHOLD) {
+  if (!lightOn && ldrNorm >= LDR_ON_THRESHOLD)
+  {
     lightOn = 1;
-  } else if (lightOn && ldrNorm <= LDR_OFF_THRESHOLD) {
+  }
+  else if (lightOn && ldrNorm <= LDR_OFF_THRESHOLD)
+  {
     lightOn = 0;
   }
 
-  if (calibrateMode && (now - lastCalPrintMs >= CAL_PRINT_INTERVAL_MS)) {
+  if (calibrateMode && (now - lastCalPrintMs >= CAL_PRINT_INTERVAL_MS))
+  {
     lastCalPrintMs = now;
     Serial.printf("[A  %lu] CAL LDR raw=%u norm=%u light=%u (ON>=%u OFF<=%u)\n",
                   now, ldrRaw, ldrNorm, lightOn, LDR_ON_THRESHOLD, LDR_OFF_THRESHOLD);
   }
 
-  if (lightOn != prevLight) {
+  if (lightOn != prevLight)
+  {
     Serial.printf("[A  %lu] LIGHT %s (raw=%u norm=%u)\n",
                   now, lightOn ? "ON" : "OFF", ldrRaw, ldrNorm);
     return true;
@@ -364,29 +434,37 @@ static bool updateLdr() {
 // -----------------------------------------------------------------------------
 // Fan Actuator Control & Failsafe
 // -----------------------------------------------------------------------------
-static void applyFanPin(bool on) {
+static void applyFanPin(bool on)
+{
   fanOn = on;
   digitalWrite(PIN_FAN, on ? HIGH : LOW);
   digitalWrite(PIN_LED, on ? HIGH : LOW);
 }
 
-static bool setFan(bool on, uint16_t durationS, uint8_t reason) {
+static bool setFan(bool on, uint16_t durationS, uint8_t reason)
+{
   bool prev = fanOn;
   uint32_t now = millis();
 
-  if (on) {
+  if (on)
+  {
     applyFanPin(true);
     fanTurnedOnMs = now;
     uint32_t maxMs = FAN_MAX_ON_S * 1000UL;
-    if (durationS > 0) {
+    if (durationS > 0)
+    {
       uint32_t reqMs = (uint32_t)durationS * 1000UL;
       fanAutoOffMs = (reqMs < maxMs) ? reqMs : maxMs;
-    } else {
-      fanAutoOffMs = maxMs;  // Hard failsafe even if duration_s == 0
+    }
+    else
+    {
+      fanAutoOffMs = maxMs; // Hard failsafe even if duration_s == 0
     }
     Serial.printf("[A  %lu] FAN ON (dur=%us, effective_max=%lus, reason=%u)\n",
                   now, durationS, (unsigned long)(fanAutoOffMs / 1000UL), reason);
-  } else {
+  }
+  else
+  {
     applyFanPin(false);
     fanAutoOffMs = 0;
     Serial.printf("[A  %lu] FAN OFF (reason=%u)\n", now, reason);
@@ -395,13 +473,16 @@ static bool setFan(bool on, uint16_t durationS, uint8_t reason) {
   return (prev != fanOn);
 }
 
-static bool updateFanSafety() {
-  if (!fanOn) {
+static bool updateFanSafety()
+{
+  if (!fanOn)
+  {
     return false;
   }
   uint32_t now = millis();
   uint32_t limitMs = (fanAutoOffMs > 0) ? fanAutoOffMs : (FAN_MAX_ON_S * 1000UL);
-  if (now - fanTurnedOnMs >= limitMs) {
+  if (now - fanTurnedOnMs >= limitMs)
+  {
     Serial.printf("[A  %lu] FAN auto-off safety timeout (%lus)\n",
                   now, (unsigned long)(limitMs / 1000UL));
     applyFanPin(false);
@@ -414,43 +495,45 @@ static bool updateFanSafety() {
 // -----------------------------------------------------------------------------
 // ESP-NOW TX & ACK/Retry State Machine
 // -----------------------------------------------------------------------------
-static void sendAckToGateway(uint8_t ackedType, uint16_t ackedSeq) {
+static void sendAckToGateway(uint8_t ackedType, uint16_t ackedSeq)
+{
   AckMsg ack = {};
-  ack.h.ver  = PROTO_VER;
+  ack.h.ver = PROTO_VER;
   ack.h.type = MSG_ACK;
   ack.h.node = NODE_A;
   ack.h.flags = 0;
-  ack.h.seq  = ++txSeq;
-  ack.h.ms   = millis();
+  ack.h.seq = ++txSeq;
+  ack.h.ms = millis();
   ack.acked_type = ackedType;
-  ack.acked_seq  = ackedSeq;
+  ack.acked_seq = ackedSeq;
 
   esp_now_send(kGatewayMac, (const uint8_t *)&ack, sizeof(ack));
 }
 
-static void startNodeADataTx(const char *triggerReason) {
+static void startNodeADataTx(const char *triggerReason)
+{
   uint32_t now = millis();
   NodeAData pkt = {};
-  pkt.h.ver    = PROTO_VER;
-  pkt.h.type   = MSG_NODE_A_DATA;
-  pkt.h.node   = NODE_A;
-  pkt.h.flags  = 0;
-  pkt.h.seq    = ++txSeq;
-  pkt.h.ms     = now;
-  pkt.t_air_c  = tAirC;
+  pkt.h.ver = PROTO_VER;
+  pkt.h.type = MSG_NODE_A_DATA;
+  pkt.h.node = NODE_A;
+  pkt.h.flags = 0;
+  pkt.h.seq = ++txSeq;
+  pkt.h.ms = now;
+  pkt.t_air_c = tAirC;
   pkt.t_food_c = tFoodC;
-  pkt.ldr_raw  = ldrRaw;
+  pkt.ldr_raw = ldrRaw;
   pkt.light_on = lightOn;
-  pkt.fan_on   = fanOn ? 1 : 0;
+  pkt.fan_on = fanOn ? 1 : 0;
 
-  pendingTx.active         = true;
-  pendingTx.waitingAck     = true;
+  pendingTx.active = true;
+  pendingTx.waitingAck = true;
   pendingTx.waitingBackoff = false;
-  pendingTx.pkt            = pkt;
-  pendingTx.attempt        = 0;
-  pendingTx.firstTxMs      = now;
-  pendingTx.lastTxMs       = now;
-  pendingTx.nextActionMs   = now + ACK_TIMEOUT_MS;
+  pendingTx.pkt = pkt;
+  pendingTx.attempt = 0;
+  pendingTx.firstTxMs = now;
+  pendingTx.lastTxMs = now;
+  pendingTx.nextActionMs = now + ACK_TIMEOUT_MS;
 
   esp_err_t err = esp_now_send(kGatewayMac, (const uint8_t *)&pendingTx.pkt, sizeof(pendingTx.pkt));
 
@@ -462,16 +545,20 @@ static void startNodeADataTx(const char *triggerReason) {
                 triggerReason, (err == ESP_OK) ? "" : " [send_err]");
 }
 
-static void updateTxRetryStateMachine() {
-  if (!pendingTx.active) {
+static void updateTxRetryStateMachine()
+{
+  if (!pendingTx.active)
+  {
     return;
   }
   uint32_t now = millis();
 
-  if (pendingTx.waitingAck && (int32_t)(now - pendingTx.nextActionMs) >= 0) {
+  if (pendingTx.waitingAck && (int32_t)(now - pendingTx.nextActionMs) >= 0)
+  {
     pendingTx.waitingAck = false;
 
-    if (pendingTx.attempt >= MAX_TX_RETRIES) {
+    if (pendingTx.attempt >= MAX_TX_RETRIES)
+    {
       txFailCount++;
       Serial.printf("[A  %lu] FAIL seq=%u after %u retries (no ACK)\n",
                     now, pendingTx.pkt.h.seq, pendingTx.attempt);
@@ -481,54 +568,62 @@ static void updateTxRetryStateMachine() {
 
     uint32_t backoffMs = kRetryBackoffs[pendingTx.attempt];
     pendingTx.waitingBackoff = true;
-    pendingTx.nextActionMs   = now + backoffMs;
+    pendingTx.nextActionMs = now + backoffMs;
 #if DEBUG_VERBOSE
     Serial.printf("[A  %lu] Schedule retry #%u seq=%u in %lu ms\n",
                   now, pendingTx.attempt + 1, pendingTx.pkt.h.seq, (unsigned long)backoffMs);
 #endif
   }
 
-  if (pendingTx.waitingBackoff && (int32_t)(now - pendingTx.nextActionMs) >= 0) {
+  if (pendingTx.waitingBackoff && (int32_t)(now - pendingTx.nextActionMs) >= 0)
+  {
     pendingTx.waitingBackoff = false;
     pendingTx.attempt++;
     retryCount++;
-    pendingTx.pkt.h.flags |= 0x01;  // bit0 = is_retry
-    pendingTx.lastTxMs       = now;
-    pendingTx.waitingAck     = true;
-    pendingTx.nextActionMs   = now + ACK_TIMEOUT_MS;
+    pendingTx.pkt.h.flags |= 0x01; // bit0 = is_retry
+    pendingTx.lastTxMs = now;
+    pendingTx.waitingAck = true;
+    pendingTx.nextActionMs = now + ACK_TIMEOUT_MS;
 
     esp_now_send(kGatewayMac, (const uint8_t *)&pendingTx.pkt, sizeof(pendingTx.pkt));
     Serial.printf("[A  %lu] RETRY #%u seq=%u\n", now, pendingTx.attempt, pendingTx.pkt.h.seq);
   }
 }
 
-static bool processRxQueue() {
+static bool processRxQueue()
+{
   bool fanChanged = false;
   RxFrame frame;
 
-  while (xQueueReceive(rxQueue, &frame, 0) == pdTRUE) {
+  while (xQueueReceive(rxQueue, &frame, 0) == pdTRUE)
+  {
     uint32_t now = millis();
 
-    if (memcmp(frame.mac, kGatewayMac, 6) != 0) {
+    if (memcmp(frame.mac, kGatewayMac, 6) != 0)
+    {
       char macStr[18];
       formatMac(frame.mac, macStr, sizeof(macStr));
       Serial.printf("[A  %lu] DROP packet from unknown MAC %s\n", now, macStr);
       continue;
     }
 
-    if (frame.len < (int)sizeof(MsgHeader)) {
+    if (frame.len < (int)sizeof(MsgHeader))
+    {
       Serial.printf("[A  %lu] DROP short packet len=%d\n", now, frame.len);
       continue;
     }
 
     const MsgHeader *h = (const MsgHeader *)frame.data;
-    if (h->ver != PROTO_VER) {
+    if (h->ver != PROTO_VER)
+    {
       Serial.printf("[A  %lu] DROP bad proto ver=%u\n", now, h->ver);
       continue;
     }
 
-    if (h->type == MSG_ACK) {
-      if (frame.len != (int)sizeof(AckMsg)) {
+    if (h->type == MSG_ACK)
+    {
+      if (frame.len != (int)sizeof(AckMsg))
+      {
         Serial.printf("[A  %lu] DROP bad ACK len=%d\n", now, frame.len);
         continue;
       }
@@ -537,14 +632,18 @@ static bool processRxQueue() {
 
       if (pendingTx.active &&
           ack->acked_type == pendingTx.pkt.h.type &&
-          ack->acked_seq == pendingTx.pkt.h.seq) {
+          ack->acked_seq == pendingTx.pkt.h.seq)
+      {
         uint32_t rttMs = now - pendingTx.lastTxMs;
         txOkCount++;
         Serial.printf("[A  %lu] ACK seq=%u (%lu ms)\n", now, ack->acked_seq, (unsigned long)rttMs);
         pendingTx.active = false;
       }
-    } else if (h->type == MSG_FAN_CMD) {
-      if (frame.len != (int)sizeof(FanCmd)) {
+    }
+    else if (h->type == MSG_FAN_CMD)
+    {
+      if (frame.len != (int)sizeof(FanCmd))
+      {
         Serial.printf("[A  %lu] DROP bad FAN_CMD len=%d\n", now, frame.len);
         continue;
       }
@@ -558,22 +657,26 @@ static bool processRxQueue() {
                    (lastFanCmdNode == cmd->h.node) &&
                    (lastFanCmdType == cmd->h.type) &&
                    (lastFanCmdSeq == cmd->h.seq);
-      if (isDup) {
+      if (isDup)
+      {
         Serial.printf("[A  %lu] RX DUP FAN_CMD seq=%u -> ACK\n", now, cmd->h.seq);
         continue;
       }
 
-      hasLastFanCmd  = true;
+      hasLastFanCmd = true;
       lastFanCmdNode = cmd->h.node;
       lastFanCmdType = cmd->h.type;
-      lastFanCmdSeq  = cmd->h.seq;
+      lastFanCmdSeq = cmd->h.seq;
 
       Serial.printf("[A  %lu] RX FAN_CMD seq=%u fan=%u dur=%us reason=%u -> ACK\n",
                     now, cmd->h.seq, cmd->fan_on, cmd->duration_s, cmd->reason);
-      if (setFan(cmd->fan_on != 0, cmd->duration_s, cmd->reason)) {
+      if (setFan(cmd->fan_on != 0, cmd->duration_s, cmd->reason))
+      {
         fanChanged = true;
       }
-    } else {
+    }
+    else
+    {
       Serial.printf("[A  %lu] DROP unknown msg type=%u len=%d\n", now, h->type, frame.len);
     }
   }
@@ -583,7 +686,8 @@ static bool processRxQueue() {
 // -----------------------------------------------------------------------------
 // Stats & Serial CLI
 // -----------------------------------------------------------------------------
-static void printStats() {
+static void printStats()
+{
   uint32_t now = millis();
   Serial.printf("[A  %lu] STATS tx_ok=%lu tx_fail=%lu retries=%lu mac_ok=%lu mac_fail=%lu ch=%u\n",
                 now, (unsigned long)txOkCount, (unsigned long)txFailCount,
@@ -591,21 +695,31 @@ static void printStats() {
                 (unsigned long)macTxFailCount, currentChannel);
 }
 
-static bool handleSerialCli() {
+static bool handleSerialCli()
+{
   bool fanChanged = false;
-  while (Serial.available() > 0) {
+  while (Serial.available() > 0)
+  {
     int c = Serial.read();
-    if (c == 'c' || c == 'C') {
+    if (c == 'c' || c == 'C')
+    {
       calibrateMode = !calibrateMode;
       Serial.printf("[A  %lu] LDR CALIBRATE mode %s\n", millis(), calibrateMode ? "ON" : "OFF");
-    } else if (c == 'f' || c == 'F') {
+    }
+    else if (c == 'f' || c == 'F')
+    {
       bool next = !fanOn;
-      if (setFan(next, next ? FAN_LOCAL_TEST_S : 0, 0)) {
+      if (setFan(next, next ? FAN_LOCAL_TEST_S : 0, 0))
+      {
         fanChanged = true;
       }
-    } else if (c == 's' || c == 'S') {
+    }
+    else if (c == 's' || c == 'S')
+    {
       printStats();
-    } else if (c == 'h' || c == 'H') {
+    }
+    else if (c == 'h' || c == 'H')
+    {
       Serial.println("Node A keys: [c] LDR calibrate | [f] toggle fan | [s] stats | [h] help");
     }
   }
@@ -615,7 +729,8 @@ static bool handleSerialCli() {
 // -----------------------------------------------------------------------------
 // Arduino Setup & Loop
 // -----------------------------------------------------------------------------
-void setup() {
+void setup()
+{
   Serial.begin(SERIAL_BAUD);
   delay(300);
 
@@ -640,12 +755,14 @@ void setup() {
   initDS18B20();
 
   rxQueue = xQueueCreate(16, sizeof(RxFrame));
-  if (rxQueue == nullptr) {
+  if (rxQueue == nullptr)
+  {
     Serial.println("[A] FATAL: Failed to create rxQueue");
   }
 
   uint8_t ch = discoverGatewayChannel();
-  if (esp_now_init() != ESP_OK) {
+  if (esp_now_init() != ESP_OK)
+  {
     Serial.println("[A] FATAL: esp_now_init failed, restarting in 3s...");
     delay(3000);
     ESP.restart();
@@ -654,13 +771,14 @@ void setup() {
   esp_now_register_send_cb(onEspNowSent);
   configureEspNowChannelAndPeer(ch);
 
-  lastAckRxMs  = millis();
+  lastAckRxMs = millis();
   lastRescanMs = millis();
-  lastStatsMs  = millis();
+  lastStatsMs = millis();
   Serial.println("Keys: [c] LDR calibrate | [f] toggle fan | [s] stats | [h] help");
 }
 
-void loop() {
+void loop()
+{
   uint32_t now = millis();
 
   updateTemperaturesNonBlocking();
@@ -672,34 +790,42 @@ void loop() {
   updateTxRetryStateMachine();
 
   // Trigger immediate send on light_on or fan_on state transitions, or periodic 2s send
-  if (lightChanged) {
+  if (lightChanged)
+  {
     lastSendMs = now;
     startNodeADataTx("light_change");
-  } else if (rxFanChanged || cliFanChanged || safetyFanChanged) {
+  }
+  else if (rxFanChanged || cliFanChanged || safetyFanChanged)
+  {
     lastSendMs = now;
     startNodeADataTx("fan_change");
-  } else if (!pendingTx.active && (now - lastSendMs >= NODE_A_SEND_INTERVAL_MS)) {
+  }
+  else if (!pendingTx.active && (now - lastSendMs >= NODE_A_SEND_INTERVAL_MS))
+  {
     lastSendMs = now;
     startNodeADataTx("periodic");
   }
 
   // Channel rescan fallback if no ACK received for 10 s
   if ((now - lastAckRxMs >= CHANNEL_RESCAN_TIMEOUT_MS) &&
-      (now - lastRescanMs >= CHANNEL_RESCAN_TIMEOUT_MS)) {
+      (now - lastRescanMs >= CHANNEL_RESCAN_TIMEOUT_MS))
+  {
     lastRescanMs = now;
     Serial.printf("[A  %lu] No ACK for %lu ms -> rescanning Wi-Fi channel\n",
                   now, (unsigned long)(now - lastAckRxMs));
     uint8_t ch = discoverGatewayChannel();
-    if (ch != currentChannel) {
+    if (ch != currentChannel)
+    {
       configureEspNowChannelAndPeer(ch);
     }
   }
 
   // Periodic 30 s stats summary
-  if (now - lastStatsMs >= STATS_INTERVAL_MS) {
+  if (now - lastStatsMs >= STATS_INTERVAL_MS)
+  {
     lastStatsMs = now;
     printStats();
   }
 
-  delay(5);  // Yield cleanly to Wi-Fi/FreeRTOS idle task
+  delay(5); // Yield cleanly to Wi-Fi/FreeRTOS idle task
 }
