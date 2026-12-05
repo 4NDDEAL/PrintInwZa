@@ -16,6 +16,34 @@
 #include "espnow_protocol.h"
 
 // -----------------------------------------------------------------------------
+// Power-budget tunables (fan and radio share the USB 5V supply)
+// -----------------------------------------------------------------------------
+#ifndef WIFI_TX_POWER
+#define WIFI_TX_POWER WIFI_POWER_11dBm // Default is ~20 dBm; short-range ESP-NOW needs far less
+#endif
+#ifndef FAN_PWM_FREQ_HZ
+#define FAN_PWM_FREQ_HZ 25000UL // Above audible range
+#endif
+#ifndef FAN_PWM_RES_BITS
+#define FAN_PWM_RES_BITS 8
+#endif
+#ifndef FAN_SOFTSTART_MS
+#define FAN_SOFTSTART_MS 600UL // Ramp time from start duty to 100%
+#endif
+#ifndef FAN_SOFTSTART_MIN_DUTY
+#define FAN_SOFTSTART_MIN_DUTY 90 // Start duty (of 255); low enough to limit inrush, high enough to spin
+#endif
+#ifndef RESCAN_BACKOFF_MAX_MS
+#define RESCAN_BACKOFF_MAX_MS 60000UL // Channel rescan interval doubles up to this cap
+#endif
+#ifndef RESCAN_FAN_GUARD_MS
+#define RESCAN_FAN_GUARD_MS 1500UL // No scan while the fan is starting up
+#endif
+#ifndef SCAN_PASSIVE_MS_PER_CH
+#define SCAN_PASSIVE_MS_PER_CH 120UL // Passive dwell per channel (beacon interval is ~102 ms)
+#endif
+
+// -----------------------------------------------------------------------------
 // Globals & Hardware Instances
 // -----------------------------------------------------------------------------
 static const uint8_t kGatewayMac[6] = GATEWAY_MAC;
@@ -49,6 +77,7 @@ static uint16_t txSeq = 0;
 static uint32_t lastSendMs = 0;
 static uint32_t lastAckRxMs = 0;
 static uint32_t lastRescanMs = 0;
+static uint32_t rescanIntervalMs = CHANNEL_RESCAN_TIMEOUT_MS; // doubles on each failed rescan
 static uint32_t lastStatsMs = 0;
 
 // Temperature state (non-blocking DS18B20)
@@ -72,6 +101,9 @@ static uint32_t lastCalPrintMs = 0;
 static bool fanOn = false;
 static uint32_t fanTurnedOnMs = 0;
 static uint32_t fanAutoOffMs = 0; // 0 means only hard failsafe applies
+static bool fanRamping = false;   // soft-start in progress
+static uint32_t fanRampStartMs = 0;
+static const uint32_t kFanDutyMax = (1UL << FAN_PWM_RES_BITS) - 1UL;
 
 // De-duplication for incoming FanCmd
 static bool hasLastFanCmd = false;
@@ -184,7 +216,8 @@ static uint8_t discoverGatewayChannel()
   uint32_t t0 = millis();
   Serial.printf("[A  %lu] Scanning Wi-Fi for SSID \"%s\"...\n", t0, WIFI_SSID);
 
-  int n = WiFi.scanNetworks(false, true);
+  // Passive scan: listen for beacons only, so the radio does not transmit during the scan.
+  int n = WiFi.scanNetworks(false, true, true, SCAN_PASSIVE_MS_PER_CH);
   uint8_t foundCh = 0;
   int32_t bestRssi = -999;
 
@@ -436,9 +469,43 @@ static bool updateLdr()
 // -----------------------------------------------------------------------------
 static void applyFanPin(bool on)
 {
+  bool wasOn = fanOn;
   fanOn = on;
-  digitalWrite(PIN_FAN, on ? HIGH : LOW);
+  if (on)
+  {
+    if (!wasOn)
+    {
+      // Soft-start: begin at a reduced duty and ramp up, to limit motor inrush current.
+      fanRamping = true;
+      fanRampStartMs = millis();
+      ledcWrite(PIN_FAN, FAN_SOFTSTART_MIN_DUTY);
+    }
+  }
+  else
+  {
+    fanRamping = false;
+    ledcWrite(PIN_FAN, 0);
+  }
   digitalWrite(PIN_LED, on ? HIGH : LOW);
+}
+
+// Advance the soft-start ramp; call every loop().
+static void updateFanRamp()
+{
+  if (!fanRamping)
+  {
+    return;
+  }
+  uint32_t elapsed = millis() - fanRampStartMs;
+  if (elapsed >= FAN_SOFTSTART_MS)
+  {
+    ledcWrite(PIN_FAN, kFanDutyMax); // 100% duty = steady DC
+    fanRamping = false;
+    return;
+  }
+  uint32_t span = kFanDutyMax - FAN_SOFTSTART_MIN_DUTY;
+  uint32_t duty = FAN_SOFTSTART_MIN_DUTY + (span * elapsed) / FAN_SOFTSTART_MS;
+  ledcWrite(PIN_FAN, duty);
 }
 
 static bool setFan(bool on, uint16_t durationS, uint8_t reason)
@@ -629,6 +696,7 @@ static bool processRxQueue()
       }
       const AckMsg *ack = (const AckMsg *)frame.data;
       lastAckRxMs = now;
+      rescanIntervalMs = CHANNEL_RESCAN_TIMEOUT_MS;
 
       if (pendingTx.active &&
           ack->acked_type == pendingTx.pkt.h.type &&
@@ -649,6 +717,7 @@ static bool processRxQueue()
       }
       const FanCmd *cmd = (const FanCmd *)frame.data;
       lastAckRxMs = now;
+      rescanIntervalMs = CHANNEL_RESCAN_TIMEOUT_MS;
 
       // Always send app-level ACK (even for duplicates)
       sendAckToGateway(MSG_FAN_CMD, cmd->h.seq);
@@ -734,8 +803,11 @@ void setup()
   Serial.begin(SERIAL_BAUD);
   delay(300);
 
-  pinMode(PIN_FAN, OUTPUT);
   pinMode(PIN_LED, OUTPUT);
+  if (!ledcAttach(PIN_FAN, FAN_PWM_FREQ_HZ, FAN_PWM_RES_BITS))
+  {
+    Serial.println("[A] ERR: ledcAttach(PIN_FAN) failed");
+  }
   applyFanPin(false);
 
   analogReadResolution(12);
@@ -749,6 +821,10 @@ void setup()
   WiFi.mode(WIFI_STA);
   WiFi.disconnect(false, true);
   delay(100);
+  if (!WiFi.setTxPower(WIFI_TX_POWER))
+  {
+    Serial.println("[A] WARN: setTxPower failed (using default TX power)");
+  }
 
   Serial.printf("[A  %lu] Own MAC: %s\n", millis(), WiFi.macAddress().c_str());
 
@@ -786,6 +862,7 @@ void loop()
   bool rxFanChanged = processRxQueue();
   bool cliFanChanged = handleSerialCli();
   bool safetyFanChanged = updateFanSafety();
+  updateFanRamp();
 
   updateTxRetryStateMachine();
 
@@ -806,17 +883,27 @@ void loop()
     startNodeADataTx("periodic");
   }
 
-  // Channel rescan fallback if no ACK received for 10 s
-  if ((now - lastAckRxMs >= CHANNEL_RESCAN_TIMEOUT_MS) &&
-      (now - lastRescanMs >= CHANNEL_RESCAN_TIMEOUT_MS))
+  // Channel rescan fallback if no ACK received for 10 s.
+  // The interval doubles after each rescan (10 s -> 20 s -> 40 s -> 60 s cap) and resets on any ACK,
+  // and a rescan never starts while the fan is starting up, so the two current peaks do not overlap.
+  bool fanStarting = fanRamping || (fanOn && (now - fanTurnedOnMs < RESCAN_FAN_GUARD_MS));
+  if (!fanStarting &&
+      (now - lastAckRxMs >= CHANNEL_RESCAN_TIMEOUT_MS) &&
+      (now - lastRescanMs >= rescanIntervalMs))
   {
-    lastRescanMs = now;
-    Serial.printf("[A  %lu] No ACK for %lu ms -> rescanning Wi-Fi channel\n",
-                  now, (unsigned long)(now - lastAckRxMs));
+    Serial.printf("[A  %lu] No ACK for %lu ms -> rescanning Wi-Fi channel (next in %lu s)\n",
+                  now, (unsigned long)(now - lastAckRxMs),
+                  (unsigned long)((rescanIntervalMs * 2UL > RESCAN_BACKOFF_MAX_MS ? RESCAN_BACKOFF_MAX_MS : rescanIntervalMs * 2UL) / 1000UL));
     uint8_t ch = discoverGatewayChannel();
     if (ch != currentChannel)
     {
       configureEspNowChannelAndPeer(ch);
+    }
+    lastRescanMs = millis(); // scan is blocking; time the next one from when it finished
+    rescanIntervalMs *= 2UL;
+    if (rescanIntervalMs > RESCAN_BACKOFF_MAX_MS)
+    {
+      rescanIntervalMs = RESCAN_BACKOFF_MAX_MS;
     }
   }
 
