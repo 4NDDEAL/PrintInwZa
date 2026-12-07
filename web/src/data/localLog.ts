@@ -1,14 +1,15 @@
 import type { FridgeEvent, FridgeShadow, HistoryPoint, RecordedSample } from '../types/fridge';
 
-// Local backup of live (Blynk) telemetry in this browser's localStorage,
-// so a refresh / closed tab during a demo does not lose the recorded data.
-// Mock-mode data is never stored here.
+// Recording rules shared by the live page, plus readers for the OLD localStorage
+// log (capped at 4,000 samples, oldest dropped). The recording itself now lives in
+// IndexedDB (recordingStore.ts) and is never trimmed; these readers only exist so
+// recordingStore can move an old log over once.
 
 const SAMPLES_KEY = 'sfg.localLog.samples.v1';
 const EVENTS_KEY = 'sfg.localLog.events.v1';
 
-export const MAX_LOCAL_SAMPLES = 4000;
-export const MAX_LOCAL_EVENTS = 200;
+/** How many recent samples the live page keeps in memory (latency stats). Storage keeps all. */
+export const RECENT_SAMPLES_IN_MEMORY = 4000;
 
 /**
  * A snapshot whose gateway timestamp is older than this when it arrives is not
@@ -59,24 +60,6 @@ function read<T>(key: string): T[] {
   }
 }
 
-function write<T>(key: string, items: T[], max: number): void {
-  if (typeof window === 'undefined') return;
-  let list = items.length > max ? items.slice(items.length - max) : items;
-  // On quota errors drop the oldest half and retry, so the newest data is always kept.
-  while (list.length > 0) {
-    try {
-      window.localStorage.setItem(key, JSON.stringify(list));
-      return;
-    } catch {
-      list = list.slice(Math.ceil(list.length / 2));
-    }
-  }
-  try {
-    window.localStorage.removeItem(key);
-  } catch {
-    // Ignore storage errors
-  }
-}
 
 export function loadLocalSamples(): RecordedSample[] {
   return read<RecordedSample>(SAMPLES_KEY).filter(
@@ -84,9 +67,6 @@ export function loadLocalSamples(): RecordedSample[] {
   );
 }
 
-export function saveLocalSamples(samples: RecordedSample[]): void {
-  write(SAMPLES_KEY, samples, MAX_LOCAL_SAMPLES);
-}
 
 /** Newest first, matching the timeline order. */
 export function loadLocalEvents(): FridgeEvent[] {
@@ -94,9 +74,6 @@ export function loadLocalEvents(): FridgeEvent[] {
   return dedupeEvents(read<FridgeEvent>(EVENTS_KEY).filter((e) => e && typeof e.ts === 'number'));
 }
 
-export function saveLocalEvents(events: FridgeEvent[]): void {
-  write(EVENTS_KEY, dedupeEvents(events).slice(0, MAX_LOCAL_EVENTS), MAX_LOCAL_EVENTS);
-}
 
 export function clearLocalLog(): void {
   if (typeof window === 'undefined') return;

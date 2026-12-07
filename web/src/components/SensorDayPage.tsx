@@ -1,5 +1,6 @@
-import { AlertTriangle, FileUp, Loader2 } from 'lucide-react';
-import { memo, useCallback, useEffect, useMemo, useState } from 'react';
+import { AlertTriangle, Check, FileUp, Loader2, RotateCcw } from 'lucide-react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { TimeRangeSlider } from './TimeRangeSlider';
 import {
   CartesianGrid,
   Line,
@@ -14,13 +15,45 @@ import {
   SENSORS,
   SENSOR_GROUPS,
   computeSensorStats,
+  downsampleSeries,
   parseReadingsCsv,
+  rowsInRange,
+  sensorSeries,
   summarizeDay,
-  toChartPoints,
   type DayRow,
   type SensorDef,
   type SensorStats,
+  type SeriesPoint,
 } from '../data/sensorDay';
+
+/**
+ * Points drawn per chart. A chart is ~600 px wide, so more points add no detail;
+ * downsampling keeps each bucket's spikes, so short door pulses still show.
+ */
+const MAX_POINTS_PER_CHART = 800;
+
+/** True once the element has come near the viewport; stays true after that. */
+function useNearViewport<T extends Element>(): [React.RefObject<T | null>, boolean] {
+  const ref = useRef<T | null>(null);
+  const [near, setNear] = useState(false);
+  useEffect(() => {
+    const el = ref.current;
+    if (near || !el) return;
+    if (typeof IntersectionObserver === 'undefined') {
+      setNear(true);
+      return;
+    }
+    const io = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((e) => e.isIntersecting)) setNear(true);
+      },
+      { rootMargin: '300px 0px' },
+    );
+    io.observe(el);
+    return () => io.disconnect();
+  }, [near]);
+  return [ref, near];
+}
 
 /** The readings CSV exported from this app on 7 Dec 2026, shipped in public/data. */
 const DEFAULT_FILE = 'smart-fridge-guard-2026-12-07.csv';
@@ -42,18 +75,48 @@ const timeFmtSec = (ms: number) =>
   });
 const dateFmt = (ms: number) =>
   new Date(ms).toLocaleDateString('th-TH', { day: 'numeric', month: 'short', year: 'numeric' });
+const durationFmt = (ms: number) => {
+  const min = Math.round(ms / 60_000);
+  const h = Math.floor(min / 60);
+  return h > 0 ? `${h} ชม. ${min % 60} นาที` : `${min} นาที`;
+};
+/** The slider snaps to whole minutes, and a window is at least 5 minutes long. */
+const RANGE_STEP_MS = 60_000;
+const MIN_RANGE_MS = 5 * 60_000;
+/** Round axis bounds and ticks (steps of 1, 2 or 5 × 10^n) around [lo, hi]. */
+function niceAxis(lo: number, hi: number): { domain: [number, number]; ticks: number[] } {
+  const span = hi - lo || Math.abs(hi) || 1;
+  const raw = span / 4;
+  const mag = 10 ** Math.floor(Math.log10(raw));
+  const step = [1, 2, 5, 10].map((m) => m * mag).find((s) => s >= raw) ?? 10 * mag;
+  let start = Math.floor(lo / step) * step;
+  let end = Math.ceil(hi / step) * step;
+  if (start === end) {
+    start -= step;
+    end += step;
+  }
+  const ticks: number[] = [];
+  for (let v = start; v <= end + step / 2; v += step) ticks.push(Math.round(v / step) * step);
+  return { domain: [start, end], ticks };
+}
+
 const numFmt = (v: number | null) =>
   v === null ? '–' : v.toLocaleString('en-US', { maximumFractionDigits: 3 });
 
 interface SensorChartProps {
   def: SensorDef;
   stats: SensorStats | undefined;
-  points: Array<Record<string, number | null>>;
+  rows: DayRow[];
   xDomain: [number, number];
 }
 
-const SensorChart = memo(function SensorChart({ def, stats, points, xDomain }: SensorChartProps) {
+const SensorChart = memo(function SensorChart({ def, stats, rows, xDomain }: SensorChartProps) {
   const hasData = stats?.min !== null && stats?.min !== undefined;
+  const [boxRef, near] = useNearViewport<HTMLDivElement>();
+  const points: SeriesPoint[] = useMemo(
+    () => (near ? downsampleSeries(sensorSeries(rows, def), MAX_POINTS_PER_CHART) : []),
+    [near, rows, def],
+  );
 
   let yDomain: [number, number];
   let yTicks: number[] | undefined;
@@ -66,8 +129,7 @@ const SensorChart = memo(function SensorChart({ def, stats, points, xDomain }: S
   } else {
     const lo = stats?.min ?? 0;
     const hi = stats?.max ?? 1;
-    const pad = (hi - lo) * 0.1 || 1;
-    yDomain = [lo - pad, hi + pad];
+    ({ domain: yDomain, ticks: yTicks } = niceAxis(lo, hi));
   }
 
   return (
@@ -86,11 +148,13 @@ const SensorChart = memo(function SensorChart({ def, stats, points, xDomain }: S
           )}
         </p>
       )}
-      <div className="h-[150px]">
+      <div className="h-[150px]" ref={boxRef}>
         {!hasData ? (
           <div className="flex h-full items-center justify-center text-sm text-[var(--text-muted)]">
-            ไม่มีค่าของเซนเซอร์นี้ในไฟล์
+            ไม่มีค่าของเซนเซอร์นี้ในช่วงเวลาที่เลือก
           </div>
+        ) : !near ? (
+          <div className="surface-inset h-full" aria-hidden="true" />
         ) : (
           <ResponsiveContainer width="100%" height="100%">
             <LineChart data={points} margin={{ top: 6, right: 8, left: 0, bottom: 0 }}>
@@ -145,7 +209,7 @@ const SensorChart = memo(function SensorChart({ def, stats, points, xDomain }: S
               />
               <Line
                 type={def.binary ? 'stepAfter' : 'linear'}
-                dataKey={def.key}
+                dataKey="v"
                 stroke="var(--accent)"
                 strokeWidth={1.5}
                 dot={false}
@@ -160,7 +224,9 @@ const SensorChart = memo(function SensorChart({ def, stats, points, xDomain }: S
   );
 });
 
-export function SensorDayPage() {
+// Memoized: App re-renders every second (clock tick, live packets), and this page
+// does not depend on any of that.
+export const SensorDayPage = memo(function SensorDayPage() {
   const [state, setState] = useState<LoadState>({ status: 'loading' });
 
   const loadText = useCallback((text: string, fileName: string) => {
@@ -213,13 +279,42 @@ export function SensorDayPage() {
   );
 
   const rows = state.status === 'ok' ? state.rows : null;
-  const points = useMemo(() => (rows ? toChartPoints(rows) : []), [rows]);
-  const stats = useMemo(() => (rows ? computeSensorStats(rows) : []), [rows]);
   const summary = useMemo(() => (rows ? summarizeDay(rows) : null), [rows]);
+
+  // Slider bounds: the file's span, widened to whole minutes so the step lands on both ends.
+  const bounds = useMemo<[number, number]>(() => {
+    if (summary?.startMs == null || summary.endMs == null) return [0, RANGE_STEP_MS];
+    return [
+      Math.floor(summary.startMs / RANGE_STEP_MS) * RANGE_STEP_MS,
+      Math.ceil(summary.endMs / RANGE_STEP_MS) * RANGE_STEP_MS,
+    ];
+  }, [summary]);
+  // null = the whole file. Reset whenever another file is loaded.
+  // `range` is what the charts show; `draft` is where the slider is. The charts only
+  // redraw when the user confirms the draft, so dragging never stalls the page.
+  const [range, setRange] = useState<[number, number] | null>(null);
+  const [draft, setDraft] = useState<[number, number] | null>(null);
+  useEffect(() => {
+    setRange(null);
+    setDraft(null);
+  }, [rows]);
+  const applied = range ?? bounds;
+  const selected = draft ?? applied;
+  const isPending = draft !== null && (draft[0] !== applied[0] || draft[1] !== applied[1]);
+  const applyDraft = useCallback(() => {
+    if (draft) setRange(draft);
+    setDraft(null);
+  }, [draft]);
+  const [deferredFrom, deferredTo] = applied;
+  // Kept stable so the memoized charts redraw only when the window changes.
+  const xDomain = useMemo<[number, number]>(() => [deferredFrom, deferredTo], [deferredFrom, deferredTo]);
+  const visibleRows = useMemo(
+    () => (rows ? rowsInRange(rows, deferredFrom, deferredTo) : []),
+    [rows, deferredFrom, deferredTo],
+  );
+  const stats = useMemo(() => computeSensorStats(visibleRows), [visibleRows]);
   const statsByKey = useMemo(() => new Map(stats.map((s) => [s.key, s])), [stats]);
-  const xDomain: [number, number] = summary?.startMs != null && summary.endMs != null
-    ? [summary.startMs, summary.endMs]
-    : [0, 1];
+  const isFullRange = !isPending && selected[0] <= bounds[0] && selected[1] >= bounds[1];
 
   return (
     <div className="flex flex-col gap-4">
@@ -273,9 +368,78 @@ export function SensorDayPage() {
 
       {state.status === 'ok' && (
         <>
+          <section
+            className="surface-panel sticky top-2 z-20 px-4 pb-2 pt-3 sm:px-5"
+            aria-labelledby="range-heading"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 id="range-heading" className="text-sm font-semibold text-[var(--text-primary)]">
+                ช่วงเวลาที่แสดง{' '}
+                <span className="font-mono-data tabular-nums text-[var(--accent)]">
+                  {timeFmt(selected[0])}–{timeFmt(selected[1])} น.
+                </span>{' '}
+                <span className="font-normal text-[var(--text-muted)]">
+                  {isPending ? (
+                    <>({durationFmt(selected[1] - selected[0])} · ยังไม่ได้กดใช้)</>
+                  ) : (
+                    <>
+                      ({durationFmt(selected[1] - selected[0])} ·{' '}
+                      <span className="tabular-nums">{visibleRows.length.toLocaleString('en-US')}</span> แถว)
+                    </>
+                  )}
+                </span>
+              </h3>
+              <div className="flex flex-wrap gap-2">
+              {isPending && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => setDraft(null)}
+                    className="inline-flex min-h-[36px] items-center rounded-lg border border-[var(--border-strong)] px-3 text-xs font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)]"
+                  >
+                    ยกเลิก
+                  </button>
+                  <button
+                    type="button"
+                    onClick={applyDraft}
+                    className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg bg-[var(--accent)] px-3 text-xs font-semibold text-white hover:opacity-90"
+                  >
+                    <Check size={14} aria-hidden="true" /> ใช้ช่วงนี้
+                  </button>
+                </>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  setDraft(null);
+                  setRange(null);
+                }}
+                disabled={isFullRange}
+                className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-[var(--border-strong)] px-3 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] disabled:cursor-default disabled:opacity-40"
+              >
+                <RotateCcw size={14} aria-hidden="true" /> ดูทั้งหมด
+              </button>
+              </div>
+            </div>
+            <TimeRangeSlider
+              min={bounds[0]}
+              max={bounds[1]}
+              step={RANGE_STEP_MS}
+              minSpan={MIN_RANGE_MS}
+              value={selected}
+              onChange={setDraft}
+              onCommit={applyDraft}
+              format={(ms) => `${timeFmt(ms)} น.`}
+            />
+            <div className="flex justify-between text-xs text-[var(--text-muted)]" aria-hidden="true">
+              <span className="tabular-nums">{timeFmt(bounds[0])}</span>
+              <span className="tabular-nums">{timeFmt(bounds[1])}</span>
+            </div>
+          </section>
+
           <section className="surface-panel p-4 sm:p-5" aria-labelledby="stats-heading">
             <h3 id="stats-heading" className="mb-3 text-sm font-semibold text-[var(--text-primary)]">
-              สรุปค่าทุกเซนเซอร์
+              สรุปค่าทุกเซนเซอร์ (ช่วงที่เลือก)
             </h3>
             <div className="overflow-x-auto">
               <table className="w-full min-w-[560px] text-sm">
@@ -330,7 +494,7 @@ export function SensorDayPage() {
                     key={def.key}
                     def={def}
                     stats={statsByKey.get(def.key)}
-                    points={points}
+                    rows={visibleRows}
                     xDomain={xDomain}
                   />
                 ))}
@@ -341,4 +505,4 @@ export function SensorDayPage() {
       )}
     </div>
   );
-}
+});

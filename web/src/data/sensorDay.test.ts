@@ -1,10 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import {
   GAP_MS,
+  SENSORS,
   computeSensorStats,
+  downsampleSeries,
   parseReadingsCsv,
+  rowsInRange,
+  sensorSeries,
   summarizeDay,
-  toChartPoints,
+  type SeriesPoint,
 } from './sensorDay';
 
 const HEADER =
@@ -45,6 +49,12 @@ describe('stats and chart points', () => {
   ].join('\n');
   const rows = parseReadingsCsv(csv);
 
+  it('picks the rows inside a time window', () => {
+    const from = Date.parse('2026-12-07T04:00:04.000Z');
+    const to = Date.parse('2026-12-07T04:00:08.000Z');
+    expect(rowsInRange(rows, from, to).map((r) => r.values.t_air)).toEqual([1, 9]);
+  });
+
   it('ignores stale rows in stats', () => {
     const tAir = computeSensorStats(rows).find((s) => s.key === 't_air')!;
     expect(tAir.max).toBe(1);
@@ -54,11 +64,34 @@ describe('stats and chart points', () => {
   });
 
   it('breaks lines across gaps and blanks stale values', () => {
-    const pts = toChartPoints(rows);
+    const tAir = SENSORS.find((s) => s.key === 't_air')!;
+    const pts = sensorSeries(rows, tAir);
     expect(pts).toHaveLength(5);
-    expect(pts[2].t_air).toBeNull(); // stale
-    expect(pts[3].t_air).toBeNull(); // gap marker
-    expect(pts[4].t! - pts[3].t!).toBeGreaterThan(GAP_MS);
+    expect(pts[2].v).toBeNull(); // stale
+    expect(pts[3].v).toBeNull(); // gap marker
+    expect(pts[4].t - pts[3].t).toBeGreaterThan(GAP_MS);
     expect(summarizeDay(rows)).toMatchObject({ rows: 4, staleRows: 1, gaps: 1 });
+  });
+});
+
+describe('downsampleSeries', () => {
+  // 4,000 samples, 3 s apart: flat 0 with one 2-sample pulse to 1 and a gap.
+  const series: SeriesPoint[] = Array.from({ length: 4000 }, (_, i) => ({
+    t: i * 3000,
+    v: i === 1234 || i === 1235 ? 1 : 0,
+  }));
+  series.splice(3000, 0, { t: 2999 * 3000 + 1, v: null });
+
+  it('cuts the point count but keeps short pulses and gaps', () => {
+    const out = downsampleSeries(series, 600);
+    expect(out.length).toBeLessThanOrEqual(700);
+    expect(out.some((p) => p.v === 1)).toBe(true);
+    expect(out.filter((p) => p.v === null)).toHaveLength(1);
+    // Still in time order.
+    expect(out.every((p, i) => i === 0 || p.t >= out[i - 1].t)).toBe(true);
+  });
+
+  it('leaves short series alone', () => {
+    expect(downsampleSeries(series.slice(0, 10), 600)).toHaveLength(10);
   });
 });

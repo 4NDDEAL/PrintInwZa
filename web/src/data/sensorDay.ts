@@ -191,25 +191,72 @@ export function summarizeDay(rows: DayRow[]): DaySummary {
   };
 }
 
+/** Rows received within [from, to] (ms, inclusive). Rows are sorted by time. */
+export function rowsInRange(rows: DayRow[], from: number, to: number): DayRow[] {
+  return rows.filter((r) => r.t >= from && r.t <= to);
+}
+
+export interface SeriesPoint {
+  t: number;
+  v: number | null;
+}
+
 /**
- * Flat points for charting: stale values are blanked, and an all-null point is
- * inserted in each gap so lines break there instead of bridging it.
+ * One sensor's points for charting: stale values are blanked, and a null point is
+ * inserted in each gap so the line breaks there instead of bridging it.
  */
-export function toChartPoints(rows: DayRow[]): Array<Record<string, number | null>> {
-  const out: Array<Record<string, number | null>> = [];
+export function sensorSeries(rows: DayRow[], def: SensorDef): SeriesPoint[] {
+  const out: SeriesPoint[] = [];
   rows.forEach((r, i) => {
-    if (i > 0 && r.t - rows[i - 1].t > GAP_MS) {
-      const blank: Record<string, number | null> = { t: rows[i - 1].t + 1 };
-      SENSORS.forEach((s) => (blank[s.key] = null));
-      out.push(blank);
-    }
-    const p: Record<string, number | null> = { t: r.t };
-    SENSORS.forEach((s) => {
-      const v = r.stale ? null : r.values[s.key];
-      // A log axis cannot show 0 or negatives.
-      p[s.key] = s.log && v !== null && v <= 0 ? null : v;
-    });
-    out.push(p);
+    if (i > 0 && r.t - rows[i - 1].t > GAP_MS) out.push({ t: rows[i - 1].t + 1, v: null });
+    const v = r.stale ? null : r.values[def.key];
+    // A log axis cannot show 0 or negatives.
+    out.push({ t: r.t, v: def.log && v !== null && v <= 0 ? null : v });
   });
+  return out;
+}
+
+/**
+ * Cuts a series down to about maxPoints for drawing. Each time bucket keeps its
+ * first, lowest, highest and last point, so spikes and short 0/1 pulses (a door
+ * opening) survive; null points (gaps) are kept so lines still break.
+ */
+export function downsampleSeries(series: SeriesPoint[], maxPoints: number): SeriesPoint[] {
+  if (series.length <= maxPoints || series.length < 2) return series;
+  const t0 = series[0].t;
+  const span = series[series.length - 1].t - t0 || 1;
+  const bucketMs = span / Math.max(1, Math.floor(maxPoints / 4));
+  const out: SeriesPoint[] = [];
+  let bucket: SeriesPoint[] = [];
+  let bucketId = -1;
+
+  const flush = () => {
+    if (bucket.length === 0) return;
+    let lo = bucket[0];
+    let hi = bucket[0];
+    for (const p of bucket) {
+      if (p.v! < lo.v!) lo = p;
+      if (p.v! > hi.v!) hi = p;
+    }
+    const keep = new Set([bucket[0], lo, hi, bucket[bucket.length - 1]]);
+    for (const p of bucket) if (keep.has(p)) out.push(p);
+    bucket = [];
+  };
+
+  for (const p of series) {
+    if (p.v === null) {
+      flush();
+      if (out.length === 0 || out[out.length - 1].v !== null) out.push(p);
+      bucketId = -1;
+      continue;
+    }
+    const id = Math.floor((p.t - t0) / bucketMs);
+    if (id !== bucketId) {
+      flush();
+      bucketId = id;
+    }
+    bucket.push(p);
+  }
+  flush();
   return out;
 }

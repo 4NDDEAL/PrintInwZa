@@ -33,16 +33,25 @@ import {
   type BlynkConfig,
 } from './data/fridgeClient';
 import {
-  MAX_LOCAL_EVENTS,
-  MAX_LOCAL_SAMPLES,
+  RECENT_SAMPLES_IN_MEMORY,
   clearLocalLog,
+  dedupeEvents,
   eventKey,
-  loadLocalEvents,
-  loadLocalSamples,
   shouldRecordSample,
-  saveLocalEvents,
-  saveLocalSamples,
 } from './data/localLog';
+import {
+  appendSample,
+  clearRecording,
+  getAllEvents,
+  getAllSamples,
+  getRecentSamples,
+  getRecordingSummary,
+  isRecordingStoreAvailable,
+  migrateLocalStorageLog,
+  putEvent,
+  requestPersistentStorage,
+  type RecordingSummary,
+} from './data/recordingStore';
 import {
   buildCsvContent,
   buildEventsCsvContent,
@@ -61,8 +70,15 @@ import type {
 } from './types/fridge';
 
 const THEME_STORAGE_KEY = 'sfg-theme-pref';
-const MAX_RECORDED_SAMPLES = MAX_LOCAL_SAMPLES;
 const MAX_TIMELINE_EVENTS = 20;
+
+function storageErrorText(err: unknown): string {
+  const name = err instanceof DOMException ? err.name : '';
+  if (name === 'QuotaExceededError') {
+    return 'พื้นที่เก็บข้อมูลในเบราว์เซอร์เต็ม — Export CSV แล้วค่อยล้าง log (ข้อมูลใหม่ยังไม่ถูกบันทึก)';
+  }
+  return `บันทึกข้อมูลลงเครื่องไม่สำเร็จ: ${err instanceof Error ? err.message : String(err)}`;
+}
 
 type AppView = 'live' | 'day';
 const DAY_VIEW_HASH = '#/day';
@@ -146,16 +162,15 @@ export function App() {
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const [flashKey, setFlashKey] = useState<number>(0);
 
-  // Live (cloud) data is restored from this browser's local log; mock data is never stored.
-  const [events, setEvents] = useState<FridgeEvent[]>(() =>
-    dataMode === 'cloud' ? loadLocalEvents().slice(0, MAX_TIMELINE_EVENTS) : [],
-  );
-  const [recordedSamples, setRecordedSamples] = useState<RecordedSample[]>(() =>
-    dataMode === 'cloud' ? loadLocalSamples() : [],
-  );
-  const localEventsRef = useRef<FridgeEvent[]>(
-    dataMode === 'cloud' ? loadLocalEvents() : [],
-  );
+  // Live (cloud) data is recorded in this browser's IndexedDB and restored from it on load;
+  // mock data is never stored. `recordedSamples` is only the recent in-memory window.
+  const [events, setEvents] = useState<FridgeEvent[]>([]);
+  const [recordedSamples, setRecordedSamples] = useState<RecordedSample[]>([]);
+  const [recording, setRecording] = useState<RecordingSummary | null>(null);
+  const [recordingError, setRecordingError] = useState<string | null>(null);
+  const [storagePersistent, setStoragePersistent] = useState<boolean | null>(null);
+  const knownEventKeysRef = useRef<Set<string>>(new Set());
+  const lastRecordedRef = useRef<RecordedSample | undefined>(undefined);
 
   const [range, setRange] = useState<HistoryRange>('1h');
   const [history, setHistory] = useState<HistoryResult>({
@@ -204,6 +219,8 @@ export function App() {
 
   // Subscribe to live/mock telemetry and events
   useEffect(() => {
+    knownEventKeysRef.current = new Set();
+    lastRecordedRef.current = undefined;
     const unsubConn = client.onConnectionState((next, detail) => {
       setConnectionState(next);
       setConnectionDetail(detail);
@@ -229,24 +246,44 @@ export function App() {
         prevCompRef.current = nextShadow.comp;
 
         const latencyMs = computeSampleLatencyMs(nextShadow.ts, receivedAtMs);
+        if (!shouldRecordSample(lastRecordedRef.current, nextShadow, latencyMs)) return;
+        const sample: RecordedSample = { receivedAtMs, latencyMs, shadow: nextShadow };
+        lastRecordedRef.current = sample;
         setRecordedSamples((prev) => {
-          if (!shouldRecordSample(prev[prev.length - 1], nextShadow, latencyMs)) return prev;
-          const next = [...prev, { receivedAtMs, latencyMs, shadow: nextShadow }];
-          return next.length > MAX_RECORDED_SAMPLES
-            ? next.slice(next.length - MAX_RECORDED_SAMPLES)
+          const next = [...prev, sample];
+          return next.length > RECENT_SAMPLES_IN_MEMORY
+            ? next.slice(next.length - RECENT_SAMPLES_IN_MEMORY)
             : next;
         });
+        if (!client.isMockMode) {
+          appendSample(sample)
+            .then(() => {
+              setRecordingError(null);
+              setRecording((prev) => ({
+                samples: (prev?.samples ?? 0) + 1,
+                events: prev?.events ?? 0,
+                firstMs: prev?.firstMs ?? receivedAtMs,
+                lastMs: receivedAtMs,
+              }));
+            })
+            .catch((err: unknown) => setRecordingError(storageErrorText(err)));
+        }
       },
       (event) => {
         // A fresh client re-reads Blynk's latest event (V1) after every reload or mode switch:
         // ignore an event this page already has instead of logging another copy.
         const key = eventKey(event);
-        const known = (list: FridgeEvent[]) => list.some((e) => eventKey(e) === key);
-        if (!client.isMockMode && known(localEventsRef.current)) return;
-        setEvents((prev) => (known(prev) ? prev : [event, ...prev].slice(0, MAX_TIMELINE_EVENTS)));
+        if (knownEventKeysRef.current.has(key)) return;
+        knownEventKeysRef.current.add(key);
+        setEvents((prev) =>
+          prev.some((e) => eventKey(e) === key) ? prev : [event, ...prev].slice(0, MAX_TIMELINE_EVENTS),
+        );
         if (!client.isMockMode) {
-          localEventsRef.current = [event, ...localEventsRef.current].slice(0, MAX_LOCAL_EVENTS);
-          saveLocalEvents(localEventsRef.current);
+          putEvent(event)
+            .then((added) => {
+              if (added) setRecording((prev) => (prev ? { ...prev, events: prev.events + 1 } : prev));
+            })
+            .catch((err: unknown) => setRecordingError(storageErrorText(err)));
         }
       },
     );
@@ -257,18 +294,69 @@ export function App() {
     };
   }, [client]);
 
-  // Back up live samples to localStorage so a refresh or closed tab keeps the recording.
+  // Restore the live recording from IndexedDB (moving an old localStorage log over first).
   useEffect(() => {
+    setRecording(null);
+    setRecordingError(null);
     if (client.isMockMode) return;
-    saveLocalSamples(recordedSamples);
-  }, [client, recordedSamples]);
+    if (!isRecordingStoreAvailable()) {
+      setRecordingError('เบราว์เซอร์นี้บันทึกข้อมูลลงเครื่องไม่ได้ (ไม่มี IndexedDB) — ข้อมูลจะหายเมื่อปิดหน้า');
+      return;
+    }
+    let cancelled = false;
+    void (async () => {
+      try {
+        setStoragePersistent(await requestPersistentStorage());
+        await migrateLocalStorageLog();
+        const [recent, storedEvents, summary] = await Promise.all([
+          getRecentSamples(RECENT_SAMPLES_IN_MEMORY),
+          getAllEvents(),
+          getRecordingSummary(),
+        ]);
+        if (cancelled) return;
+        storedEvents.forEach((e) => knownEventKeysRef.current.add(eventKey(e)));
+        setEvents((prev) => {
+          const merged = [...prev, ...storedEvents].sort((a, b) => b.ts - a.ts);
+          return dedupeEvents(merged).slice(0, MAX_TIMELINE_EVENTS);
+        });
+        setRecordedSamples((prev) => {
+          const seen = new Set(recent.map((s) => s.receivedAtMs));
+          const merged = [...recent, ...prev.filter((s) => !seen.has(s.receivedAtMs))];
+          return merged.slice(-RECENT_SAMPLES_IN_MEMORY);
+        });
+        const lastStored = recent[recent.length - 1];
+        if (lastStored && (!lastRecordedRef.current || lastStored.receivedAtMs > lastRecordedRef.current.receivedAtMs)) {
+          lastRecordedRef.current = lastStored;
+        }
+        setRecording(summary);
+      } catch (err) {
+        if (!cancelled) setRecordingError(storageErrorText(err));
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [client]);
 
   const handleClearLocalLog = useCallback(() => {
-    if (!window.confirm('ลบข้อมูลที่บันทึกไว้ในเครื่องนี้ทั้งหมด? (ควร Export CSV ก่อน)')) return;
-    clearLocalLog();
-    localEventsRef.current = [];
-    setRecordedSamples([]);
-    setEvents([]);
+    const count = recording?.samples ?? 0;
+    if (
+      !window.confirm(
+        `ลบข้อมูลที่บันทึกไว้ในเครื่องนี้ทั้งหมด ${count.toLocaleString('en-US')} แถว? ลบแล้วกู้คืนไม่ได้ (ควร Export CSV ก่อน)`,
+      )
+    ) {
+      return;
+    }
+    void clearRecording()
+      .then(() => {
+        clearLocalLog();
+        knownEventKeysRef.current = new Set();
+        lastRecordedRef.current = undefined;
+        setRecording({ samples: 0, events: 0, firstMs: null, lastMs: null });
+        setRecordedSamples([]);
+        setEvents([]);
+      })
+      .catch((err: unknown) => setRecordingError(storageErrorText(err)));
   }, []);
 
   // Refresh chart history when range changes or every 15s (plus on new packets in live session)
@@ -319,18 +407,33 @@ export function App() {
     URL.revokeObjectURL(url);
   }, []);
 
+  // Live mode exports the whole recording from IndexedDB; mock mode exports what is in memory.
   const handleExportCsv = useCallback(() => {
-    if (recordedSamples.length === 0) return;
-    downloadCsv(buildCsvContent(recordedSamples), 'smart-fridge-guard');
-  }, [recordedSamples, downloadCsv]);
+    if (client.isMockMode) {
+      if (recordedSamples.length > 0) downloadCsv(buildCsvContent(recordedSamples), 'smart-fridge-guard');
+      return;
+    }
+    void getAllSamples()
+      .then((all) => {
+        if (all.length > 0) downloadCsv(buildCsvContent(all), 'smart-fridge-guard');
+      })
+      .catch((err: unknown) => setRecordingError(storageErrorText(err)));
+  }, [client, recordedSamples, downloadCsv]);
 
-  // Live mode exports the full local event log; mock mode exports what the timeline shows.
-  const exportableEvents = client.isMockMode ? events : localEventsRef.current;
   const handleExportEventsCsv = useCallback(() => {
-    const list = client.isMockMode ? events : localEventsRef.current;
-    if (list.length === 0) return;
-    downloadCsv(buildEventsCsvContent(list), 'smart-fridge-guard-events');
+    if (client.isMockMode) {
+      if (events.length > 0) downloadCsv(buildEventsCsvContent(events), 'smart-fridge-guard-events');
+      return;
+    }
+    void getAllEvents()
+      .then((all) => {
+        if (all.length > 0) downloadCsv(buildEventsCsvContent(all), 'smart-fridge-guard-events');
+      })
+      .catch((err: unknown) => setRecordingError(storageErrorText(err)));
   }, [client, events, downloadCsv]);
+
+  const sampleCount = client.isMockMode ? recordedSamples.length : (recording?.samples ?? 0);
+  const eventCount = client.isMockMode ? events.length : (recording?.events ?? 0);
 
   const handleDataModeChange = useCallback(
     (nextMode: DataSourceMode) => {
@@ -341,10 +444,9 @@ export function App() {
       setLastDiscordResult(null);
       setShadow(null);
       setLastReceivedMs(null);
-      const restoredEvents = nextMode === 'cloud' ? loadLocalEvents() : [];
-      localEventsRef.current = restoredEvents;
-      setEvents(restoredEvents.slice(0, MAX_TIMELINE_EVENTS));
-      setRecordedSamples(nextMode === 'cloud' ? loadLocalSamples() : []);
+      // The client effect restores the live recording from IndexedDB for the new client.
+      setEvents([]);
+      setRecordedSamples([]);
       setDoorClosedSinceMs(null);
       setCompStateSinceMs(null);
       prevDoorRef.current = null;
@@ -570,12 +672,15 @@ export function App() {
             <SystemHealth
               shadow={shadow}
               latencyStats={latencyStats}
-              recordedCount={recordedSamples.length}
+              recordedCount={sampleCount}
               onExportCsv={handleExportCsv}
-              eventCount={exportableEvents.length}
+              eventCount={eventCount}
               onExportEventsCsv={handleExportEventsCsv}
               localLogEnabled={!client.isMockMode}
               onClearLocalLog={handleClearLocalLog}
+              recording={recording}
+              recordingError={recordingError}
+              storagePersistent={storagePersistent}
             />
           </div>
         </div>

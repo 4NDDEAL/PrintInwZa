@@ -31,7 +31,15 @@ logs/
 # ---------------------------------------------------------------------------
 node_modules/
 web/dist/
+dist-ssr/
+*.local
 *.tsbuildinfo
+coverage/
+.vite/
+.eslintcache
+npm-debug.log*
+yarn-error.log*
+pnpm-debug.log*
 .vercel/
 web.zip
 
@@ -53,16 +61,20 @@ telemetry.csv
 .impeccable/questions/
 .impeccable/review/
 
+# Editors
+.idea/
+*.swp
+*~
+
 # OS
 .DS_Store
 Thumbs.db
 desktop.ini
 
 # ---------------------------------------------------------------------------
-# Data exported from the web dashboard (raw copies at the repo root).
-# The copy the web page ships with lives in web/public/data/ and IS tracked.
+# Recorded data (CSV exports from the web dashboard, logs from tools): never committed
 # ---------------------------------------------------------------------------
-/smart-fridge-guard-*.csv
+*.csv
 
 # Claude Code per-user settings (launch.json is shared)
 .claude/settings.local.json

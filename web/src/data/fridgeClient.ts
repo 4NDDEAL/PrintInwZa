@@ -1,6 +1,8 @@
 import type { MockAlertCode } from './discordWebhook';
 import { STALE_SHADOW_THRESHOLD_MS } from '../domain/deriveStatus';
-import { RECORD_MAX_LATENCY_MS, loadLocalSamples, localSamplesToHistory } from './localLog';
+import { RECORD_MAX_LATENCY_MS, localSamplesToHistory } from './localLog';
+import { getRecentSamples, isRecordingStoreAvailable, migrateLocalStorageLog } from './recordingStore';
+import { backgroundTimeout } from './ticker';
 import type {
   BinaryFlag,
   ConnectionState,
@@ -753,13 +755,16 @@ class MockFridgeClient implements FridgeClient {
   };
 }
 
+/** In-memory chart points (a day at one per ~3 s). The full recording lives in IndexedDB. */
+const MAX_HISTORY_POINTS = 30_000;
+
 class BlynkFridgeClient implements FridgeClient {
   readonly isMockMode = false;
   private state: ConnectionState = 'connecting';
   private shadows = new Set<ShadowListener>();
   private events = new Set<EventListener>();
   private connections = new Set<ConnectionListener>();
-  private timer: ReturnType<typeof setTimeout> | null = null;
+  private cancelTimer: (() => void) | null = null;
   private controller: AbortController | null = null;
   private stopped = true;
   private generation = 0;
@@ -768,9 +773,22 @@ class BlynkFridgeClient implements FridgeClient {
   private lastPacket = '';
   private lastEvent = '';
 
+  private historyReady: Promise<void>;
+
   constructor(private config: BlynkConfig) {
-    // Restore the chart from this browser's local log so a page refresh keeps earlier data.
-    this.history = localSamplesToHistory(loadLocalSamples());
+    // Restore the last day of the chart from this browser's recording (IndexedDB) so a
+    // page refresh keeps earlier data. Points polled meanwhile stay after the restored ones.
+    this.historyReady = isRecordingStoreAvailable()
+      ? migrateLocalStorageLog()
+          .catch(() => 0)
+          .then(() => getRecentSamples(MAX_HISTORY_POINTS))
+          .then((samples) => {
+            const firstLive = this.history[0]?.ts ?? Infinity;
+            const restored = localSamplesToHistory(samples).filter((p) => p.ts < firstLive);
+            this.history = [...restored, ...this.history].slice(-MAX_HISTORY_POINTS);
+          })
+          .catch(() => undefined)
+      : Promise.resolve();
   }
   get connectionState(): ConnectionState { return this.state; }
 
@@ -799,7 +817,8 @@ class BlynkFridgeClient implements FridgeClient {
       if (!this.shadows.size) {
         this.stopped = true;
         ++this.generation;
-        if (this.timer) clearTimeout(this.timer);
+        this.cancelTimer?.();
+        this.cancelTimer = null;
         this.controller?.abort();
       }
     };
@@ -837,7 +856,7 @@ class BlynkFridgeClient implements FridgeClient {
         const repeat = next.ts > 0 && lastPoint?.ts === next.ts;
         if (!stale && !repeat) {
           this.history.push({ ts: next.ts || now, t_food: next.t_food, t_air: next.t_air, door: next.door, comp: next.comp });
-          if (this.history.length > 30000) this.history.shift();
+          if (this.history.length > MAX_HISTORY_POINTS) this.history.shift();
         }
         for (const cb of this.shadows) cb(next, now);
       }
@@ -860,12 +879,16 @@ class BlynkFridgeClient implements FridgeClient {
       if (!this.stopped && generation === this.generation) this.setState('error', error instanceof Error ? error.message : 'เชื่อมต่อ Blynk ไม่สำเร็จ');
     } finally {
       clearTimeout(timeout);
-      if (!this.stopped && generation === this.generation) this.timer = setTimeout(() => void this.poll(generation), 3000);
+      // Worker-backed timer: keeps the 3 s pace in a background tab during long recordings.
+      if (!this.stopped && generation === this.generation) {
+        this.cancelTimer = backgroundTimeout(() => void this.poll(generation), 3000);
+      }
     }
   }
 
   async getHistory(range: HistoryRange): Promise<HistoryResult> {
     const hours = range === '1h' ? 1 : range === '6h' ? 6 : 24;
+    await this.historyReady;
     const points = this.history.filter(p => p.ts >= Date.now() - hours * 3600000);
     return { points, doorIntervals: buildDoorIntervals(points), source: 'session', note: 'กราฟจากข้อมูลที่บันทึกไว้ในเครื่องนี้ (ประวัติบนคลาวด์ดูใน Blynk)' };
   }
