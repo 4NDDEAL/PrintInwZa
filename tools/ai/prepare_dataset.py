@@ -8,7 +8,11 @@ Extracts labeled door-close cooling recovery episodes from:
   3) Physics-calibrated bootstrap simulator (--bootstrap N) for initial training
 
 Outputs standardized episodes CSV with columns:
-  t_air,t_food,room_t,room_h,door_open_s,comp,fan,recovery_s,should_fan_on,source
+  t_air,t_food,room_t,room_h,door_open_s,comp,fan,fan_dur_s,recovery_s,should_fan_on,source
+
+`fan_dur_s` is how long the fan ran after the door closed (0 = fan off). The
+recovery model learns recovery_s as a function of it, so the Gateway can try
+several durations and pick the best one (see optimal_fan_duration()).
 """
 
 from __future__ import annotations
@@ -47,10 +51,25 @@ OUTPUT_COLUMNS = [
     "door_open_s",
     "comp",
     "fan",
+    "fan_dur_s",
     "recovery_s",
     "should_fan_on",
     "source",
 ]
+
+
+# Candidate fan durations the Gateway evaluates (must match AI_DUR_* in ai_models.h)
+FAN_DUR_MIN_S = 15
+FAN_DUR_MAX_S = 60
+FAN_DUR_STEP_S = 5
+# Penalty in "seconds of recovery" per second of fan run (energy / noise / wear).
+# Must stay below the per-second saving of the fan (~0.40 s/s) or the fan is never worth it.
+FAN_COST_PER_S = 0.20
+LEGACY_FAN_DUR_S = 30  # Assumed duration for old logs that only recorded fan=1
+
+
+def fan_duration_candidates() -> list[int]:
+    return [0] + list(range(FAN_DUR_MIN_S, FAN_DUR_MAX_S + 1, FAN_DUR_STEP_S))
 
 
 def simulate_episode_physics(
@@ -61,91 +80,144 @@ def simulate_episode_physics(
     door_open_s: float,
     comp: int,
     fan: int,
-    rng: random.Random,
+    rng: random.Random | None,
+    fan_dur_s: float | None = None,
 ) -> float:
     """
     Physics-grounded thermal recovery model (Newton cooling + forced convection).
     Returns simulated seconds for t_air to cool back down to <= 5.5 C.
+
+    The fan only speeds up cooling while it runs: for the first `fan_dur_s`
+    seconds the cooling rate is multiplied, after that it falls back to the
+    natural rate. `fan_dur_s=None` keeps the legacy meaning (fan=1 for the whole
+    episode). Pass rng=None for a noise-free (expected) value.
     """
+    if fan_dur_s is None:
+        fan_dur_s = 600.0 if fan else 0.0
+    fan_dur_s = max(0.0, float(fan_dur_s))
+
     target_c = 5.5
     if t_air <= target_c:
         # Already at or below target; minor settling time if door was just opened
-        return max(0.0, round(rng.gauss(3.0 if door_open_s > 2 else 0.5, 1.0), 1))
+        base = 3.0 if door_open_s > 2 else 0.5
+        if rng is None:
+            return base
+        return max(0.0, round(rng.gauss(base, 1.0), 1))
 
-    # Cooling rate per second (deg C / s) depends on compressor, fan circulation, and ambient load
-    # Base natural convection with compressor ON vs OFF
+    # Cooling rate per second (deg C / s) depends on compressor and ambient load
     comp_power = 0.042 if comp == 1 else 0.011
-    # Fan improves evaporator-to-air heat transfer by ~1.65x when air is warm
-    fan_mult = 1.68 if fan == 1 else 1.00
     # Higher room temperature & humidity increase thermal infiltration / latent load
     ambient_load = 1.0 + max(0.0, (room_t - 25.0) * 0.022) + max(0.0, (room_h - 55.0) * 0.004)
     # Food proxy acts as thermal inertia buffer
     food_offset = max(0.0, (t_food - 5.0) * 0.05)
 
-    effective_rate = (comp_power * fan_mult) / ambient_load
+    base_rate = max(0.004, comp_power / ambient_load)
+    # Fan improves evaporator-to-air heat transfer (~1.68x). Without the compressor
+    # circulating air also equalizes cold pockets, so the relative help is larger.
+    fan_rate = base_rate * (1.68 if comp == 1 else 1.98)
+
     delta_t = (t_air - target_c) + food_offset + min(1.5, door_open_s * 0.012)
+    need = delta_t * (1.0 + 0.06 * math.log1p(delta_t))  # "degree-seconds" of work left
 
-    # Exponential-like cooling time approximation with small sensor/door variability
-    base_s = (delta_t / max(0.004, effective_rate)) * (1.0 + 0.06 * math.log1p(delta_t))
-    if comp == 0 and fan == 1:
-        # Circulating air without compressor helps equalize cold pockets initially
-        base_s *= 0.85
+    fan_capacity = fan_rate * fan_dur_s
+    if fan_capacity >= need:
+        base_s = need / fan_rate
+    else:
+        base_s = fan_dur_s + (need - fan_capacity) / base_rate
 
+    if rng is None:
+        return float(max(2.0, min(600.0, base_s)))
     noisy_s = base_s * rng.gauss(1.0, 0.06) + rng.gauss(0.0, 2.5)
     return float(max(2.0, min(600.0, round(noisy_s, 1))))
 
 
+def optimal_fan_duration(
+    t_air: float,
+    t_food: float,
+    room_t: float,
+    room_h: float,
+    door_open_s: float,
+    comp: int,
+    cost_per_s: float = FAN_COST_PER_S,
+) -> tuple[int, float, float]:
+    """
+    Oracle answer from the noise-free simulator: the candidate duration with the
+    lowest recovery_s + cost_per_s * fan_dur_s. Returns (duration, rec_off, rec_best).
+    Same search the Gateway runs on the learned model in ai_recommend_fan().
+    """
+    rec_off = simulate_episode_physics(t_air, t_food, room_t, room_h, door_open_s, comp, 0, None, 0)
+    best_d, best_rec, best_cost = 0, rec_off, rec_off
+    for d in fan_duration_candidates()[1:]:
+        rec = simulate_episode_physics(t_air, t_food, room_t, room_h, door_open_s, comp, 1, None, d)
+        cost = rec + cost_per_s * d
+        if cost < best_cost - 1e-6:
+            best_d, best_rec, best_cost = d, rec, cost
+    return best_d, rec_off, best_rec
+
+
+def sample_conditions(rng: random.Random) -> dict[str, Any]:
+    """Draw one realistic door-close situation."""
+    room_t = round(rng.uniform(22.0, 35.0), 1)
+    room_h = round(rng.uniform(42.0, 82.0), 1)
+    t_food = round(rng.uniform(3.2, 7.8), 2)
+
+    # Mix short checks, normal openings, and long door-left-open cases
+    bucket = rng.random()
+    if bucket < 0.25:
+        door_open_s = rng.randint(1, 5)
+        t_air = round(t_food + rng.uniform(-0.2, 1.1), 2)
+    elif bucket < 0.75:
+        door_open_s = rng.randint(6, 25)
+        t_air = round(t_food + rng.uniform(0.8, 3.8), 2)
+    else:
+        door_open_s = rng.randint(26, 90)
+        t_air = round(t_food + rng.uniform(2.5, 7.5), 2)
+
+    t_air = max(2.5, min(18.0, t_air))
+    comp = 1 if (t_air >= 5.5 or rng.random() < 0.65) else 0
+    return {
+        "t_air": t_air,
+        "t_food": t_food,
+        "room_t": room_t,
+        "room_h": room_h,
+        "door_open_s": door_open_s,
+        "comp": comp,
+    }
+
+
 def generate_bootstrap_episodes(n_samples: int, seed: int = 42, min_gain_s: float = 6.0) -> pd.DataFrame:
     """
-    Generate paired bootstrap episodes (testing both fan=0 and fan=1 under identical conditions)
-    so both the recovery regressor and the fan policy classifier learn true causal gain.
+    Generate grouped bootstrap episodes: each sampled situation is simulated with
+    the fan off and with several fan durations, so the recovery regressor learns
+    how recovery_s changes with fan_dur_s and the policy classifier learns when
+    any fan run is worth it.
     """
     rng = random.Random(seed)
     rows: list[dict[str, Any]] = []
 
-    pairs = max(1, n_samples // 2)
-    for _ in range(pairs):
-        room_t = round(rng.uniform(22.0, 35.0), 1)
-        room_h = round(rng.uniform(42.0, 82.0), 1)
-        t_food = round(rng.uniform(3.2, 7.8), 2)
+    per_cond = 6  # fan off, 15/30/45/60 s, and one random duration
+    n_cond = max(1, n_samples // per_cond)
+    remaining = n_samples
+    for _ in range(n_cond):
+        c = sample_conditions(rng)
+        best_d, rec_off, rec_best = optimal_fan_duration(**c)
+        should_fan = 1 if (best_d > 0 and (rec_off - rec_best) >= min_gain_s) else 0
 
-        # Mix short checks, normal openings, and long door-left-open cases
-        bucket = rng.random()
-        if bucket < 0.25:
-            door_open_s = rng.randint(1, 5)
-            t_air = round(t_food + rng.uniform(-0.2, 1.1), 2)
-        elif bucket < 0.75:
-            door_open_s = rng.randint(6, 25)
-            t_air = round(t_food + rng.uniform(0.8, 3.8), 2)
-        else:
-            door_open_s = rng.randint(26, 90)
-            t_air = round(t_food + rng.uniform(2.5, 7.5), 2)
-
-        t_air = max(2.5, min(18.0, t_air))
-        comp = 1 if (t_air >= 5.5 or rng.random() < 0.65) else 0
-
-        rec_off = simulate_episode_physics(t_air, t_food, room_t, room_h, door_open_s, comp, 0, rng)
-        rec_on = simulate_episode_physics(t_air, t_food, room_t, room_h, door_open_s, comp, 1, rng)
-        gain_s = rec_off - rec_on
-
-        # Policy target: turn fan ON when counterfactual speedup >= min_gain_s and air is actually warm
-        should_fan = 1 if (gain_s >= min_gain_s and (t_air >= 5.6 or door_open_s >= 4)) else 0
-
-        for fan_val, rec_val in ((0, rec_off), (1, rec_on)):
+        durs = [0, 15, 30, 45, 60, rng.randint(FAN_DUR_MIN_S, FAN_DUR_MAX_S)]
+        take = per_cond if remaining >= per_cond else remaining
+        for d in durs[:take]:
+            rec = simulate_episode_physics(**c, fan=1 if d > 0 else 0, rng=rng, fan_dur_s=d)
             rows.append(
                 {
-                    "t_air": t_air,
-                    "t_food": t_food,
-                    "room_t": room_t,
-                    "room_h": room_h,
-                    "door_open_s": door_open_s,
-                    "comp": comp,
-                    "fan": fan_val,
-                    "recovery_s": rec_val,
+                    **c,
+                    "fan": 1 if d > 0 else 0,
+                    "fan_dur_s": d,
+                    "recovery_s": rec,
                     "should_fan_on": should_fan,
                     "source": "bootstrap",
                 }
             )
+        remaining -= take
 
     return pd.DataFrame(rows, columns=OUTPUT_COLUMNS)
 
@@ -198,6 +270,8 @@ def extract_episodes_from_telemetry_csv(
         ):
             if col not in ep.columns:
                 ep[col] = default
+        if "fan_dur_s" not in ep.columns:
+            ep["fan_dur_s"] = np.nan
         ep["t_air"] = pd.to_numeric(ep["t_air"], errors="coerce")
         ep["t_food"] = pd.to_numeric(ep["t_food"], errors="coerce").fillna(ep["t_air"] + 0.3)
         ep["room_t"] = pd.to_numeric(ep["room_t"], errors="coerce").fillna(28.0)
@@ -205,6 +279,9 @@ def extract_episodes_from_telemetry_csv(
         ep["door_open_s"] = pd.to_numeric(ep["door_open_s"], errors="coerce").fillna(5).astype(int)
         ep["comp"] = pd.to_numeric(ep["comp"], errors="coerce").fillna(0).astype(int)
         ep["fan"] = pd.to_numeric(ep["fan"], errors="coerce").fillna(0).astype(int)
+        legacy_dur = ep["fan"] * LEGACY_FAN_DUR_S
+        ep["fan_dur_s"] = pd.to_numeric(ep["fan_dur_s"], errors="coerce").fillna(legacy_dur).astype(int)
+        ep.loc[ep["fan"] == 0, "fan_dur_s"] = 0
         ep["recovery_s"] = pd.to_numeric(ep["recovery_s"], errors="coerce")
         ep = ep.dropna(subset=["t_air", "recovery_s"]).copy()
         ep["should_fan_on"] = -1
@@ -272,6 +349,17 @@ def extract_episodes_from_telemetry_csv(
                     break
                 k += 1
 
+            # Measure how long that fan run lasted (first fan=1 sample -> first fan=0 after it)
+            fan_dur_s = 0
+            if fan == 1:
+                fan_start = float(df.loc[k, "_t_sec"]) if k < n else close_ts
+                fan_end = fan_start
+                m = k
+                while m < n and int(df.loc[m, "fan"]) == 1 and (float(df.loc[m, "_t_sec"]) - fan_start) <= 120.0:
+                    m += 1
+                fan_end = float(df.loc[m, "_t_sec"]) if m < n else float(df.loc[n - 1, "_t_sec"])
+                fan_dur_s = int(round(max(1.0, fan_end - fan_start)))
+
             goal_c = min(target_air_c, pre_open_air + 0.4)
             recovery_s: float | None = None
             j = i
@@ -299,6 +387,7 @@ def extract_episodes_from_telemetry_csv(
                         "door_open_s": int(max(0, round(door_open_s))),
                         "comp": comp,
                         "fan": fan,
+                        "fan_dur_s": fan_dur_s,
                         "recovery_s": recovery_s,
                         "should_fan_on": -1,  # Labelled via counterfactual pairing below
                         "source": csv_path.name,
@@ -330,6 +419,7 @@ def extract_episodes_from_serial_log(log_path: Path) -> pd.DataFrame:
                 "door_open_s": int(m.group("door_open_s")),
                 "comp": int(m.group("comp")),
                 "fan": int(m.group("fan")),
+                "fan_dur_s": int(m.group("fan_dur_s")) if int(m.group("fan")) else 0,
                 "recovery_s": rec_s,
                 "should_fan_on": -1,
                 "source": log_path.name,
@@ -400,7 +490,7 @@ def main() -> int:
         "--bootstrap",
         type=int,
         default=0,
-        help="Generate N physics-calibrated bootstrap episodes (e.g. 800)",
+        help="Generate N physics-calibrated bootstrap episodes (e.g. 1800)",
     )
     parser.add_argument(
         "--seed",
@@ -437,7 +527,7 @@ def main() -> int:
             print(f"[WARN] Serial log not found: {log_path}")
 
     if args.bootstrap > 0 or not frames:
-        n_boot = args.bootstrap if args.bootstrap > 0 else 800
+        n_boot = args.bootstrap if args.bootstrap > 0 else 1800
         boot_df = generate_bootstrap_episodes(n_boot, seed=args.seed)
         print(f"[BOOTSTRAP] Generated {len(boot_df)} physics-calibrated episodes")
         frames.append(boot_df)

@@ -33,12 +33,21 @@
    python tools/ai/train_model.py
    ```
    จะได้โมเดล Random Forest 2 ตัวฝังใน `firmware/gateway/ai_models.h` (ไม่ต้องติดตั้ง library C เพิ่ม):
-   - **`AI_REC` (`RandomForestRegressor`)**: ทำนาย `pred_recovery_s` (วินาที) จาก 7 ฟีเจอร์ `[t_air, t_food, room_t, room_h, door_open_s, comp, fan]`
+   - **`AI_REC` (`RandomForestRegressor`)**: ทำนาย `pred_recovery_s` (วินาที) จาก 7 ฟีเจอร์ `[t_air, t_food, room_t, room_h, door_open_s, comp, fan_dur_s]` โดย `fan_dur_s` คือจำนวนวินาทีที่เปิดพัดลมหลังปิดประตู (0 = ไม่เปิด)
    - **`AI_FAN` (`RandomForestClassifier`)**: ทำนายความน่าจะเป็นที่ควรเปิดพัดลม `P(should_fan_on)` จาก 6 ฟีเจอร์
 
 2. **การทำงานบน ESP32 (`firmware/gateway/rules.cpp`)**:
    - `predictRecoverySeconds()` คำนวณค่า `pred_recovery_s` จริงส่งขึ้น NETPIE shadow (หน้าเว็บจะขึ้น badge `AI Live` แทน `Phase 2`)
-   - ในโหมด `FAN_MODE_AI` (ค่าเริ่มต้น): Gateway เรียก `ai_recommend_fan()` เพื่อเทียบเวลาคืนความเย็นแบบปิดพัดลม vs เปิดพัดลม (`gain_s = pred_off - pred_on`) ร่วมกับ `P(should_fan_on)` แล้วสั่งเปิดพัดลมด้วย `reason = 2` (`ai`) พร้อมระยะเวลาที่เหมาะสม (`15–60` วินาที)
+   - ในโหมด `FAN_MODE_AI` (ค่าเริ่มต้น): Gateway เรียก `ai_recommend_fan()` เพื่อเทียบเวลาคืนความเย็นแบบปิดพัดลม vs เปิดพัดลม (`gain_s = pred_off - pred_on`) ร่วมกับ `P(should_fan_on)` แล้วสั่งเปิดพัดลมด้วย `reason = 2` (`ai`) พร้อมระยะเวลาที่ AI เลือก (`15–60` วินาที)
+
+### AI เลือกระยะเวลาเปิดพัดลมอย่างไร
+ทุกครั้งที่ปิดประตู Gateway จะถามโมเดล `AI_REC` ว่า "ถ้าเปิดพัดลม d วินาที จะกลับมาเย็นในกี่วินาที" สำหรับ d = 0, 15, 20, …, 60 แล้วเลือก d ที่ทำให้
+`เวลาคืนความเย็นที่ทำนาย + 0.2 × d` ต่ำที่สุด (`AI_FAN_COST_PER_S` คือค่าปรับการเปิดพัดลมนานเกินจำเป็น)
+- อากาศอุ่นมาก → พัดลมเปิดนานขึ้น (สูงสุด 60 วิ)
+- อุ่นนิดเดียว → เปิดสั้น ๆ แค่พอให้ถึงเป้าหมาย
+- เย็นอยู่แล้ว (`t_air < 5.3°C`) → ไม่เปิด
+
+ผลประเมินใน `data/model_metrics.json` → `fan_duration` เทียบกับคำตอบที่ดีที่สุดจาก simulator บน 400 สถานการณ์ที่โมเดลไม่เคยเห็น และเทียบกับกฎเดิมที่เปิดตายตัว 30 วิ
 
 3. **ทดสอบ Pipeline (Unit Tests)**:
    ```bash

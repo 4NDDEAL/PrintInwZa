@@ -379,7 +379,7 @@ def run_monitor(args: argparse.Namespace) -> int:
                 ep_path = Path(args.episodes_csv)
                 ep_fields = [
                     "t_air", "t_food", "room_t", "room_h",
-                    "door_open_s", "comp", "fan", "recovery_s", "ts",
+                    "door_open_s", "comp", "fan", "fan_dur_s", "recovery_s", "ts",
                 ]
                 is_new = not ep_path.exists() or ep_path.stat().st_size == 0
                 with open(ep_path, "a", newline="", encoding="utf-8") as f:

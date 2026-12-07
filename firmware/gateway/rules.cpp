@@ -62,8 +62,10 @@ float predictRecoverySeconds(const Features &f) {
   }
   float tAir, tFood, roomT, roomH;
   sanitizeFeatures(f, tAir, tFood, roomT, roomH);
+  // The model takes the fan run length; while the fan is on assume a typical rule-length run
+  float fanDurS = f.fanOn ? (float)FAN_RULE_DURATION_S : 0.0f;
   return ai_predict_recovery_s(
-    tAir, tFood, roomT, roomH, (float)f.doorOpenS, f.compOn, f.fanOn
+    tAir, tFood, roomT, roomH, (float)f.doorOpenS, f.compOn, fanDurS
   );
 }
 
@@ -469,9 +471,9 @@ void evaluateRulesAndFan(uint32_t nowMs) {
         FridgeEventItem evItem = {};
         uint64_t ts = getEpochMs();
         snprintf(evItem.json, sizeof(evItem.json),
-                 "{\"ev\":\"recovery_log\",\"t_air\":%.2f,\"t_food\":%.2f,\"room_t\":%.1f,\"room_h\":%.1f,\"door_open_s\":%lu,\"comp\":%u,\"fan\":%u,\"recovery_s\":%.1f,\"ts\":%llu}",
+                 "{\"ev\":\"recovery_log\",\"t_air\":%.2f,\"t_food\":%.2f,\"room_t\":%.1f,\"room_h\":%.1f,\"door_open_s\":%lu,\"comp\":%u,\"fan\":%u,\"fan_dur_s\":%u,\"recovery_s\":%.1f,\"ts\":%llu}",
                  ep.tAir, ep.tFood, ep.roomT, ep.roomH,
-                 (unsigned long)ep.doorOpenS, ep.compOn, ep.fanOn, recS,
+                 (unsigned long)ep.doorOpenS, ep.compOn, ep.fanOn, ep.fanDurS, recS,
                  (unsigned long long)ts);
         xQueueSend(eventQueue, &evItem, 0);
       }

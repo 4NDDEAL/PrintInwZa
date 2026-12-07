@@ -1,15 +1,31 @@
 {
-  "dataset_rows": 800,
+  "dataset_rows": 1808,
   "n_trees": 12,
   "recovery": {
-    "mae_s": 8.33349949246806,
-    "rmse_s": 13.113878377999812,
-    "r2": 0.9625540062689572
+    "mae_s": 5.910032170101889,
+    "rmse_s": 9.888112036092021,
+    "r2": 0.9779707888050087
   },
   "fan_policy": {
-    "accuracy": 0.9875,
-    "precision": 0.9923664122137404,
-    "recall": 0.9923664122137404,
-    "f1": 0.9923664122137404
-  }
+    "accuracy": 1.0,
+    "precision": 1.0,
+    "recall": 1.0,
+    "f1": 1.0
+  },
+  "fan_duration": {
+    "cases": 400,
+    "duration_mae_s": 4.45,
+    "on_off_agreement": 0.98,
+    "mean_recovery_saved_s": {
+      "ai": 21.74916129109334,
+      "oracle": 24.009247811903375,
+      "fixed_30s_rule": 14.80873649288983
+    },
+    "mean_fan_run_s": {
+      "ai": 32.7375,
+      "oracle": 35.9625,
+      "fixed_30s_rule": 30.0
+    }
+  },
+  "real_episodes": 8
 }
