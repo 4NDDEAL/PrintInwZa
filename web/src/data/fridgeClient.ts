@@ -1,5 +1,6 @@
 import type { MockAlertCode } from './discordWebhook';
 import { STALE_SHADOW_THRESHOLD_MS } from '../domain/deriveStatus';
+import { RECORD_MAX_LATENCY_MS, loadLocalSamples, localSamplesToHistory } from './localLog';
 import type {
   BinaryFlag,
   ConnectionState,
@@ -289,13 +290,17 @@ class MockFridgeClient implements FridgeClient {
     }
   }
 
+  private seedEvents: FridgeEvent[] | null = null;
+
   subscribe(onShadow: ShadowListener, onEvent: EventListener): () => void {
     this.shadowListeners.add(onShadow);
     this.eventListeners.add(onEvent);
 
-    // Emit realistic recent events on first mock subscribe so the timeline is populated
+    // Emit realistic recent events so the timeline is populated. They are built once per
+    // client, so a re-subscribe (React StrictMode) re-emits the same events, which the
+    // page then recognises as duplicates.
     const now = Date.now();
-    const seedEvents: FridgeEvent[] = [
+    this.seedEvents ??= [
       {
         id: `sim-seed-close-${now}`,
         ev: 'door_close',
@@ -320,7 +325,7 @@ class MockFridgeClient implements FridgeClient {
         ts: now - 11 * 60_000,
       },
     ];
-    for (const ev of [...seedEvents].reverse()) {
+    for (const ev of [...this.seedEvents].reverse()) {
       onEvent(ev);
     }
 
@@ -660,7 +665,7 @@ class MockFridgeClient implements FridgeClient {
       this.manualTempHold = true;
       this.current = {
         ...this.current,
-        t_food: 8.6,
+        t_food: 13.6,
         t_air: 10.2,
         alert: 'TEMP_HIGH',
         seq_a: this.current.seq_a + 1,
@@ -670,7 +675,7 @@ class MockFridgeClient implements FridgeClient {
         id: `sim-alert-temp-${now}`,
         ev: 'alert',
         code: 'TEMP_HIGH',
-        msg: 'จำลอง: อุณหภูมิอาหาร 8.6°C (> 8.0°C)',
+        msg: 'จำลอง: อุณหภูมิอาหาร 13.6°C (> 13.0°C)',
         ts: now,
       });
     } else if (scenario === 'COMPRESSOR_STOPPED') {
@@ -763,7 +768,10 @@ class BlynkFridgeClient implements FridgeClient {
   private lastPacket = '';
   private lastEvent = '';
 
-  constructor(private config: BlynkConfig) {}
+  constructor(private config: BlynkConfig) {
+    // Restore the chart from this browser's local log so a page refresh keeps earlier data.
+    this.history = localSamplesToHistory(loadLocalSamples());
+  }
   get connectionState(): ConnectionState { return this.state; }
 
   private setState(state: ConnectionState, detail: string): void {
@@ -822,8 +830,15 @@ class BlynkFridgeClient implements FridgeClient {
         this.current = next;
         this.lastPacket = raw;
         const now = Date.now();
-        this.history.push({ ts: next.ts || now, t_food: next.t_food, t_air: next.t_air, door: next.door, comp: next.comp });
-        if (this.history.length > 30000) this.history.shift();
+        // Same rule as the local recording: no chart point for a packet that arrives stale
+        // (e.g. hours old after a gateway reboot) or repeats the last gateway timestamp.
+        const lastPoint = this.history[this.history.length - 1];
+        const stale = next.ts > 0 && now - next.ts > RECORD_MAX_LATENCY_MS;
+        const repeat = next.ts > 0 && lastPoint?.ts === next.ts;
+        if (!stale && !repeat) {
+          this.history.push({ ts: next.ts || now, t_food: next.t_food, t_air: next.t_air, door: next.door, comp: next.comp });
+          if (this.history.length > 30000) this.history.shift();
+        }
         for (const cb of this.shadows) cb(next, now);
       }
       if (typeof data.v1 === 'string' && data.v1 && data.v1 !== this.lastEvent) {
@@ -852,7 +867,7 @@ class BlynkFridgeClient implements FridgeClient {
   async getHistory(range: HistoryRange): Promise<HistoryResult> {
     const hours = range === '1h' ? 1 : range === '6h' ? 6 : 24;
     const points = this.history.filter(p => p.ts >= Date.now() - hours * 3600000);
-    return { points, doorIntervals: buildDoorIntervals(points), source: 'session', note: 'กราฟจากช่วงที่เปิดเว็บนี้ (ประวัติบนคลาวด์ดูใน Blynk)' };
+    return { points, doorIntervals: buildDoorIntervals(points), source: 'session', note: 'กราฟจากข้อมูลที่บันทึกไว้ในเครื่องนี้ (ประวัติบนคลาวด์ดูใน Blynk)' };
   }
 
   async sendCommand(cmd: FanCommand): Promise<void> {

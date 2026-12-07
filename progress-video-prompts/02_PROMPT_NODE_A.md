@@ -15,7 +15,7 @@ write the complete firmware for **Node A** of "Smart Fridge Guard". Deliver it i
 3. `firmware/node_a/node_a.ino`
 
 ## Hardware on Node A
-- 2× DS18B20 waterproof on one OneWire bus (GPIO4, 4.7 kΩ pull-up): one in **air**, one in a **glass of water** (food proxy).
+- 2× DS18B20 waterproof on one OneWire bus (GPIO27, 4.7 kΩ pull-up): one in **air**, one in a **glass of water** (food proxy).
 - LDR module analog out on GPIO34 (ADC1). Fridge lamp on ⇒ door open.
 - 5 V DC fan through NPN transistor on GPIO25 (actuator).
 

@@ -1,4 +1,5 @@
 import type {
+  FridgeEvent,
   FridgeShadow,
   LatencyStats,
   OverallStatusResult,
@@ -8,13 +9,13 @@ import type {
 export const STALE_SHADOW_THRESHOLD_MS = 15_000;
 export const NODE_OFFLINE_AGE_S = 30;
 export const FOOD_TEMP_WARN_MIN_C = 6;
-export const FOOD_TEMP_ALERT_C = 8;
+export const FOOD_TEMP_ALERT_C = 13; // Must match TEMP_HIGH_C in firmware/gateway/config.h
 
 /**
  * Single source of truth for overall fridge status per 08_PROMPT_WEB_DASHBOARD.md:
  * - NO DATA: shadow missing or no update for > 15 s
- * - ALERT:   alert non-empty, or t_food > 8 C, or any node age > 30 s
- * - WARNING: door open, or t_food in [6, 8] C
+ * - ALERT:   alert non-empty, or t_food > FOOD_TEMP_ALERT_C (13 C), or any node age > 30 s
+ * - WARNING: door open, or t_food in [6, 13] C
  * - OK:      otherwise
  */
 export function deriveStatus(
@@ -57,7 +58,7 @@ export function deriveStatus(
     const reasons: string[] = [];
     if (hasAlert) reasons.push(`แจ้งเตือน: ${alertText}`);
     if (highFoodTemp && shadow.t_food !== null) {
-      reasons.push(`อุณหภูมิอาหาร ${shadow.t_food.toFixed(1)}°C เกิน 8.0°C`);
+      reasons.push(`อุณหภูมิอาหาร ${shadow.t_food.toFixed(1)}°C เกิน ${FOOD_TEMP_ALERT_C.toFixed(1)}°C`);
     }
     if (nodeAOffline) reasons.push(`Node A ขาดการติดต่อ ${shadow.age_a_s} วิ`);
     if (nodeBOffline) reasons.push(`Node B ขาดการติดต่อ ${shadow.age_b_s} วิ`);
@@ -271,4 +272,27 @@ export function buildCsvContent(samples: RecordedSample[]): string {
   });
 
   return [header, ...rows].join('\n');
+}
+
+const EVENT_CSV_COLUMNS = ['time_iso', 'ts', 'ev', 'code', 'node', 'seq', 'fan', 'duration_s', 'msg'] as const;
+
+/** Events are stored newest-first; the CSV is written oldest-first. */
+export function buildEventsCsvContent(events: FridgeEvent[]): string {
+  const rows = [...events]
+    .sort((a, b) => a.ts - b.ts)
+    .map((e) => {
+      const record: Record<(typeof EVENT_CSV_COLUMNS)[number], string | number | null> = {
+        time_iso: Number.isFinite(e.ts) && e.ts > 0 ? new Date(e.ts).toISOString() : null,
+        ts: e.ts,
+        ev: e.ev,
+        code: e.code ?? null,
+        node: e.node ?? null,
+        seq: e.seq ?? null,
+        fan: e.fan ?? null,
+        duration_s: e.duration_s ?? null,
+        msg: e.msg ?? null,
+      };
+      return EVENT_CSV_COLUMNS.map((col) => escapeCsvCell(record[col])).join(',');
+    });
+  return [EVENT_CSV_COLUMNS.join(','), ...rows].join('\n');
 }

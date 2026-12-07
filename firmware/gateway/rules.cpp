@@ -238,7 +238,7 @@ void evaluateRulesAndFan(uint32_t nowMs) {
   }
 
   // 3) COMPRESSOR_STOPPED (comp == 0 for > 45 min while door closed)
-  if (nodeCopy[NODE_B].seen && compOn == 0 && doorOpen == 0) {
+  if (COMP_OFF_ALERT_ENABLED && nodeCopy[NODE_B].seen && compOn == 0 && doorOpen == 0) {
     if (compOffSinceMs == 0) {
       compOffSinceMs = nowMs;
     }

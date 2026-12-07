@@ -198,7 +198,7 @@ export function MockSimulatorPanel({
             className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg border border-[var(--alert-border)] bg-[var(--bg-surface)] px-3 text-xs font-semibold text-[var(--alert)] transition-colors hover:bg-[var(--alert-soft)]"
           >
             <Flame className="h-4 w-4 shrink-0" aria-hidden="true" />
-            <span>ยิง TEMP_HIGH (8.6°C)</span>
+            <span>ยิง TEMP_HIGH (13.6°C)</span>
           </button>
 
           <button
@@ -411,7 +411,7 @@ export function MockSimulatorPanel({
                 </button>
                 <button
                   type="button"
-                  onClick={() => onUpdateTelemetry({ t_food: 8.8, t_air: 10.1 })}
+                  onClick={() => onUpdateTelemetry({ t_food: 13.8, t_air: 15.1 })}
                   className="min-h-[36px] rounded-md border border-[var(--alert-border)] bg-[var(--alert-soft)] px-1.5 font-medium text-[var(--alert)]"
                 >
                   8.8° ALERT

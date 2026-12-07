@@ -100,7 +100,7 @@ export function formatDiscordAlertMessage(
     case 'DOOR_LEFT_OPEN':
       return `🚨 [DOOR_LEFT_OPEN] Fridge door left open for ${shadow.door_open_s} s (t_food=${foodStr} C, t_air=${airStr} C) [Web Simulator]`;
     case 'TEMP_HIGH':
-      return `🔥 [TEMP_HIGH] t_food=${foodStr} C (> 8.0 C) · t_air=${airStr} C [Web Simulator]`;
+      return `🔥 [TEMP_HIGH] t_food=${foodStr} C (> 13.0 C) · t_air=${airStr} C [Web Simulator]`;
     case 'COMPRESSOR_STOPPED':
       return `⚠️ [COMPRESSOR_STOPPED] Compressor off > 45 min while door closed (t_food=${foodStr} C) [Web Simulator]`;
     case 'NODE_OFFLINE':

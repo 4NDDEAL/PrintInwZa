@@ -9,7 +9,7 @@
  * | Task     | Core | Prio | Stack | Period / Trigger        | Responsibility & Why |
  * |----------|------|------|-------|-------------------------|----------------------|
  * | doorTask | Any  |  3   | 4096  | Event-driven (Reed ISR) | Highest app priority so door state transitions are captured immediately. Debounces 50 ms after ISR edge, updates door state/duration/events, and pushes DoorEvent to front of txQueue. |
- * | vibTask  | Any  |  2   | 4096  | 5 ms (200 Hz) via vTaskDelayUntil | Deterministic sampling of MPU6050 (+/-2g, DLPF 21 Hz) over 1 s windows (200 samples). Computes vib_rms_g, applies hysteresis + 3-window compressor filter, and queues NodeBData every 1 s. |
+ * | vibTask  | Any  |  2   | 4096  | 5 ms (200 Hz) via vTaskDelayUntil | Deterministic sampling of MPU6050 (+/-2g, DLPF 94 Hz, per-axis RMS) over 1 s windows (200 samples). Computes vib_rms_g, applies hysteresis + 3-window compressor filter, and queues NodeBData every 1 s. |
  * | txTask   | Any  |  2   | 4096  | Event-driven (txQueue)  | Sole owner of ESP-NOW transmission, seq numbering, ACK/retry state machine (150 ms timeout, 3 retries with 150/300/600 ms backoff), and Wi-Fi channel rescan on 10 s ACK loss. |
  * | Arduino  |  1   |  1   | 8192  | 50 ms polling           | Handles Serial CLI calibration/stats keys ('v','1','0','s','h') and 30 s metrics summary without blocking sensor or radio tasks. |
  * =============================================================================
@@ -24,6 +24,7 @@
 #include <Adafruit_MPU6050.h>
 #include <Adafruit_Sensor.h>
 #include <math.h>
+#include <Preferences.h>
 
 #include "config.h"
 #include "espnow_protocol.h"
@@ -88,6 +89,46 @@ static bool              hasCalOffMean     = false;
 static float             calOnMean         = 0.0f;
 static float             calOffMean        = 0.0f;
 
+// Active compressor thresholds: start from config.h, replaced by a saved/new calibration.
+static volatile float    vibOnThrG         = VIB_ON_THRESHOLD_G;
+static volatile float    vibOffThrG        = VIB_OFF_THRESHOLD_G;
+static Preferences       vibPrefs;
+
+static void loadVibThresholds() {
+  if (!vibPrefs.begin("vibcal", true)) return;
+  float on = vibPrefs.getFloat("on", NAN);
+  float off = vibPrefs.getFloat("off", NAN);
+  vibPrefs.end();
+  if (isfinite(on) && isfinite(off) && on > off && off > 0.0f) {
+    vibOnThrG = on;
+    vibOffThrG = off;
+    Serial.printf("[B  %lu] VIB thresholds loaded from calibration: ON>=%.5fg OFF<=%.5fg\n",
+                  millis(), on, off);
+  } else {
+    Serial.printf("[B  %lu] VIB thresholds default: ON>=%.5fg OFF<=%.5fg (press [1]/[0] to calibrate)\n",
+                  millis(), (float)vibOnThrG, (float)vibOffThrG);
+  }
+}
+
+static void saveVibThresholds(float on, float off) {
+  vibOnThrG = on;
+  vibOffThrG = off;
+  if (vibPrefs.begin("vibcal", false)) {
+    vibPrefs.putFloat("on", on);
+    vibPrefs.putFloat("off", off);
+    vibPrefs.end();
+  }
+}
+
+static void clearVibThresholds() {
+  if (vibPrefs.begin("vibcal", false)) {
+    vibPrefs.clear();
+    vibPrefs.end();
+  }
+  vibOnThrG = VIB_ON_THRESHOLD_G;
+  vibOffThrG = VIB_OFF_THRESHOLD_G;
+}
+
 // Metrics counters
 static uint32_t          txOkCount         = 0;
 static uint32_t          txFailCount       = 0;
@@ -114,7 +155,7 @@ static bool readMpuRegister(uint8_t address, uint8_t reg, uint8_t &value) {
   return true;
 }
 
-static bool readMpuMagnitude(float &magnitudeG) {
+static bool readMpuAxes(float &ax, float &ay, float &az) {
   Wire.beginTransmission(mpuAddress);
   Wire.write(0x3B); // ACCEL_XOUT_H: six contiguous acceleration bytes
   if (Wire.endTransmission(false) != 0 || Wire.requestFrom(mpuAddress, (uint8_t)6) != 6) {
@@ -123,11 +164,10 @@ static bool readMpuMagnitude(float &magnitudeG) {
   uint8_t bytes[6];
   for (uint8_t i = 0; i < sizeof(bytes); ++i) bytes[i] = (uint8_t)Wire.read();
   // initializeMpu() verifies +/-2g, whose sensitivity is 16384 LSB/g.
-  const float ax = (int16_t)((uint16_t)bytes[0] << 8 | bytes[1]) / 16384.0f;
-  const float ay = (int16_t)((uint16_t)bytes[2] << 8 | bytes[3]) / 16384.0f;
-  const float az = (int16_t)((uint16_t)bytes[4] << 8 | bytes[5]) / 16384.0f;
-  magnitudeG = sqrtf(ax * ax + ay * ay + az * az);
-  return isfinite(magnitudeG);
+  ax = (int16_t)((uint16_t)bytes[0] << 8 | bytes[1]) / 16384.0f;
+  ay = (int16_t)((uint16_t)bytes[2] << 8 | bytes[3]) / 16384.0f;
+  az = (int16_t)((uint16_t)bytes[4] << 8 | bytes[5]) / 16384.0f;
+  return isfinite(ax) && isfinite(ay) && isfinite(az);
 }
 
 static bool initializeMpu() {
@@ -151,16 +191,18 @@ static bool initializeMpu() {
     if (who != 0x68 || !mpu.begin(address, &Wire)) continue;
     mpu.setAccelerometerRange(MPU6050_RANGE_2_G);
     mpu.setGyroRange(MPU6050_RANGE_250_DEG);
-    mpu.setFilterBandwidth(MPU6050_BAND_21_HZ);
+    // Compressor vibration sits at ~50 Hz (mains) and harmonics; a 21 Hz DLPF removed it.
+    // 94 Hz keeps 50 Hz and stays below the 100 Hz Nyquist limit of 200 Hz sampling.
+    mpu.setFilterBandwidth(MPU6050_BAND_94_HZ);
     uint8_t range = 0, filter = 0, power = 0;
     if (!readMpuRegister(address, 0x1C, range) || (range & 0x18) != 0 ||
-        !readMpuRegister(address, 0x1A, filter) || (filter & 0x07) != 4 ||
+        !readMpuRegister(address, 0x1A, filter) || (filter & 0x07) != 2 ||
         !readMpuRegister(address, 0x6B, power) || (power & 0x40) != 0) {
       Serial.printf("[B  %lu] MPU I2C 0x%02X: configuration verification failed\n", millis(), address);
       continue;
     }
     mpuAddress = address;
-    Serial.printf("[B  %lu] MPU6050 detected at 0x%02X (+/-2g, DLPF 21Hz)\n", millis(), address);
+    Serial.printf("[B  %lu] MPU6050 detected at 0x%02X (+/-2g, DLPF 94Hz)\n", millis(), address);
     return true;
   }
   Serial.printf("[B  %lu] WARN: MPU6050 unavailable; retry in %lu ms (door/ESP-NOW active)\n",
@@ -355,7 +397,9 @@ static void doorTask(void *pvParams) {
 static void vibTask(void *pvParams) {
   (void)pvParams;
 
-  static float magBuf[VIB_WINDOW_SAMPLES];
+  static float bufX[VIB_WINDOW_SAMPLES];
+  static float bufY[VIB_WINDOW_SAMPLES];
+  static float bufZ[VIB_WINDOW_SAMPLES];
   uint8_t compOn = 0;
   uint8_t consecCount = 0;
   bool loggedMpuMissing = false;
@@ -375,36 +419,39 @@ static void vibTask(void *pvParams) {
     }
 
     if (mpuAvailable) {
-      double sumMag = 0.0;
+      double sumX = 0.0, sumY = 0.0, sumZ = 0.0;
       bool readOk = true;
 
       for (int i = 0; i < VIB_WINDOW_SAMPLES; i++) {
-        float mag = NAN;
+        float ax = NAN, ay = NAN, az = NAN;
         // The installed Adafruit getEvent() always returns true, even on an
         // I2C read error. Check transfer status/length before using each sample.
-        if (!readMpuMagnitude(mag)) {
+        if (!readMpuAxes(ax, ay, az)) {
           readOk = false;
           break;
-        } else {
-          magBuf[i] = mag;
-          sumMag += (double)mag;
         }
+        bufX[i] = ax; bufY[i] = ay; bufZ[i] = az;
+        sumX += ax; sumY += ay; sumZ += az;
         vTaskDelayUntil(&lastWakeTime, samplePeriod);
       }
 
       if (readOk) {
         loggedMpuMissing = false;
-        float meanMag = (float)(sumMag / VIB_WINDOW_SAMPLES);
+        // Per-axis AC RMS (gravity/tilt removed by subtracting each axis mean), combined
+        // over X/Y/Z. Unlike |a| - mean, this also catches vibration perpendicular to gravity.
+        const float mx = (float)(sumX / VIB_WINDOW_SAMPLES);
+        const float my = (float)(sumY / VIB_WINDOW_SAMPLES);
+        const float mz = (float)(sumZ / VIB_WINDOW_SAMPLES);
         double sumSq = 0.0;
         for (int i = 0; i < VIB_WINDOW_SAMPLES; i++) {
-          float diff = magBuf[i] - meanMag;
-          sumSq += (double)(diff * diff);
+          const float dx = bufX[i] - mx, dy = bufY[i] - my, dz = bufZ[i] - mz;
+          sumSq += (double)(dx * dx + dy * dy + dz * dz);
         }
         vibRmsG = sqrtf((float)(sumSq / VIB_WINDOW_SAMPLES));
 
         // Hysteresis + N consecutive windows to prevent false compressor flips
         if (!compOn) {
-          if (vibRmsG >= VIB_ON_THRESHOLD_G) {
+          if (vibRmsG >= vibOnThrG) {
             consecCount++;
             if (consecCount >= VIB_HYST_WINDOWS) {
               compOn = 1;
@@ -415,7 +462,7 @@ static void vibTask(void *pvParams) {
             consecCount = 0;
           }
         } else {
-          if (vibRmsG <= VIB_OFF_THRESHOLD_G) {
+          if (vibRmsG <= vibOffThrG) {
             consecCount++;
             if (consecCount >= VIB_HYST_WINDOWS) {
               compOn = 0;
@@ -429,7 +476,8 @@ static void vibTask(void *pvParams) {
 
         // Calibration printing & 30 s averaging helper
         if (vibCalMode) {
-          Serial.printf("[B  %lu] CAL vib_rms=%.5fg comp=%u\n", millis(), vibRmsG, compOn);
+          Serial.printf("[B  %lu] CAL vib_rms=%.5fg comp=%u (ON>=%.5f OFF<=%.5f)\n",
+                        millis(), vibRmsG, compOn, (float)vibOnThrG, (float)vibOffThrG);
         }
 
         if (calCollectOn || calCollectOff) {
@@ -451,9 +499,21 @@ static void vibTask(void *pvParams) {
                             millis(), calOffMean, (unsigned long)calCount);
             }
             if (hasCalOnMean && hasCalOffMean) {
-              float midpoint = 0.5f * (calOnMean + calOffMean);
-              Serial.printf("[B  %lu] CAL SUGGESTED MIDPOINT THRESHOLD: %.5fg (ON=%.5fg, OFF=%.5fg)\n",
-                            millis(), midpoint, calOnMean, calOffMean);
+              float gap = calOnMean - calOffMean;
+              if (gap > 0.0f && calOnMean >= calOffMean * 1.3f) {
+                // Hysteresis band in the middle of the measured ON/OFF levels.
+                float onThr = calOffMean + 0.65f * gap;
+                float offThr = calOffMean + 0.35f * gap;
+                saveVibThresholds(onThr, offThr);
+                Serial.printf("[B  %lu] CAL APPLIED + SAVED: ON>=%.5fg OFF<=%.5fg (measured ON=%.5fg OFF=%.5fg)\n",
+                              millis(), onThr, offThr, calOnMean, calOffMean);
+              } else {
+                Serial.printf("[B  %lu] CAL NOT APPLIED: ON=%.5fg is not clearly above OFF=%.5fg. "
+                              "Mount the MPU6050 rigidly on/near the compressor and record again.\n",
+                              millis(), calOnMean, calOffMean);
+              }
+              hasCalOnMean = false;
+              hasCalOffMean = false;
             }
           }
         }
@@ -653,10 +713,14 @@ static void handleSerialCli() {
       calSum        = 0.0;
       calCount      = 0;
       Serial.printf("[B  %lu] CAL: recording compressor OFF for 30 s...\n", millis());
+    } else if (c == 'x' || c == 'X') {
+      clearVibThresholds();
+      Serial.printf("[B  %lu] VIB calibration cleared -> defaults ON>=%.5fg OFF<=%.5fg\n",
+                    millis(), (float)vibOnThrG, (float)vibOffThrG);
     } else if (c == 's' || c == 'S') {
       printStats();
     } else if (c == 'h' || c == 'H') {
-      Serial.println("Node B keys: [v] toggle vib print | [1] record 30s comp ON | [0] record 30s comp OFF | [s] stats | [h] help");
+      Serial.println("Node B keys: [v] toggle vib print | [1] record 30s comp ON | [0] record 30s comp OFF | [x] clear saved calibration | [s] stats | [h] help");
     }
   }
 }
@@ -685,6 +749,7 @@ void setup() {
   Wire.begin(PIN_I2C_SDA, PIN_I2C_SCL, I2C_CLOCK_HZ);
   Wire.setTimeOut(I2C_TIMEOUT_MS);
   delay(100); // Let the sensor power settle before the first probe.
+  loadVibThresholds();
   mpuAvailable = initializeMpu();
   lastMpuInitMs = millis();
 

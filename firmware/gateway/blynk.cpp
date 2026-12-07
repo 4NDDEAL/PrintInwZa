@@ -406,7 +406,7 @@ static void onMqttMessage(char *topic, byte *payload, unsigned int length)
     FanCmdRequest req = {};
     req.fanOn = (doc["fan"].as<int>() != 0) ? 1 : 0;
     int duration = doc["duration_s"] | 30;
-    if (!doc["fan"].is<int>() || (doc["fan"].as<int>() != 0 && doc["fan"].as<int>() != 1) || duration < 1 || duration > 600)
+    if (!doc["fan"].is<int>() || (doc["fan"].as<int>() != 0 && doc["fan"].as<int>() != 1) || duration < 1 || duration > FAN_MAX_RUN_S)
       return;
     req.durationS = (uint16_t)duration;
     req.reason = 0; // 0 = manual

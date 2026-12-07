@@ -30,7 +30,8 @@
 // NOTE: Change DOOR_OPEN_ALERT_S to 15 during the checkpoint video demo!
 #define DOOR_OPEN_ALERT_S         15UL    // Alert if door open > 15 s (default prod: 60 s)
 #define COMP_OFF_ALERT_MIN        45UL    // Alert if compressor off > 45 min while door closed
-#define TEMP_HIGH_C               8.0f    // Food temperature alert threshold (deg C)
+#define COMP_OFF_ALERT_ENABLED    0       // 0 = COMPRESSOR_STOPPED alert off (empty fridge barely vibrates; comp state still reported)
+#define TEMP_HIGH_C               13.0f   // Food temperature alert threshold (deg C) (was 8.0; raised for demo)
 #define TEMP_HIGH_ALERT_MIN       5UL     // Alert if t_food > TEMP_HIGH_C for > 5 min
 #define NODE_OFFLINE_S            30UL    // Alert if no packet from a node for > 30 s
 
@@ -42,9 +43,14 @@
 
 #define FAN_RULE_ON_DOOR_CLOSE    1       // 1 = pulse fan briefly after door closes (measures latency)
 #define FAN_RULE_MIN_OPEN_MS      3000UL  // Minimum door-open duration to trigger post-close fan
-#define FAN_RULE_TEMP_C           6.0f    // Also trigger rule/AI fan if t_air >= 6.0 C
+#define FAN_RULE_TEMP_C           15.0f   // Also trigger rule/AI fan if t_air >= 15.0 C (was 6.0; raised for demo)
 #define FAN_RULE_DURATION_S       30      // Auto-off duration (s) for rule-triggered fan
 #define FAN_CLI_DURATION_S        30      // Auto-off duration (s) for serial 'f' test toggle
+// Power safety: the 5 V fan must never run continuously longer than this, whatever the source
+// (rule, AI, Blynk/web, CLI). Repeated ON commands cannot extend a run past the cap, and after a
+// capped run the fan stays off for FAN_COOLDOWN_S before it may start again.
+#define FAN_MAX_RUN_S             300     // 5 min
+#define FAN_COOLDOWN_S            60      // Rest time after a run hit FAN_MAX_RUN_S
 
 // --- Phase 2 AI & Training Parameters ---
 #define AI_TARGET_RECOVERY_AIR_C  5.5f    // t_air threshold considered "recovered" (deg C)

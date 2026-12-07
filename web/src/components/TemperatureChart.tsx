@@ -14,6 +14,7 @@ import type {
   HistoryPoint,
   HistoryRange,
 } from '../types/fridge';
+import { FOOD_TEMP_ALERT_C } from '../domain/deriveStatus';
 
 interface TemperatureChartProps {
   points: HistoryPoint[];
@@ -73,7 +74,7 @@ export function TemperatureChart({
             กราฟอุณหภูมิย้อนหลัง (t_food &amp; t_air)
           </h2>
           <p className="text-xs text-[var(--text-secondary)]">
-            แถบสีแดง &gt; 8.0°C (โซนอันตราย) · แถบสีเหลืองอำพัน = ช่วงประตูเปิด
+            แถบสีแดง &gt; {FOOD_TEMP_ALERT_C.toFixed(1)}°C (โซนอันตราย) · แถบสีเหลืองอำพัน = ช่วงประตูเปิด
           </p>
         </div>
 
@@ -148,12 +149,12 @@ export function TemperatureChart({
                 ifOverflow="extendDomain"
               />
               <ReferenceLine
-                y={8}
+                y={FOOD_TEMP_ALERT_C}
                 stroke="var(--alert)"
                 strokeDasharray="4 4"
                 strokeWidth={1.2}
                 label={{
-                  value: '8°C',
+                  value: `${FOOD_TEMP_ALERT_C}°C`,
                   position: 'insideTopRight',
                   fill: 'var(--alert)',
                   fontSize: 11,

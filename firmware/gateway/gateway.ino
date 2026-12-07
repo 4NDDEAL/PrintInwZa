@@ -411,6 +411,64 @@ static void sendFanCmdToNodeA(const FanCmdRequest &req) {
     return;
   }
 
+  // Power safety cap: one continuous fan run is at most FAN_MAX_RUN_S, then FAN_COOLDOWN_S off.
+  // Only this task sends fan commands, so plain statics are safe here.
+  static bool fanRunActive = false;
+  static uint32_t fanRunStartMs = 0;
+  static uint32_t fanRunEndMs = 0;      // when Node A will auto-off the current command
+  static uint32_t fanCooldownEndMs = 0;
+  static bool fanInCooldown = false;
+  const uint32_t nowMs = millis();
+  const uint32_t maxRunMs = (uint32_t)FAN_MAX_RUN_S * 1000UL;
+  uint16_t durationS = req.durationS;
+
+  if (fanRunActive && (int32_t)(nowMs - fanRunEndMs) >= 0) {
+    fanRunActive = false; // previous command already auto-expired on Node A
+  }
+
+  if (req.fanOn) {
+    if (fanInCooldown && (int32_t)(nowMs - fanCooldownEndMs) < 0) {
+      Serial.printf("[GW %lu] FAN_CMD ON blocked: cooldown %lus left after %us max run\n",
+                    nowMs, (unsigned long)((fanCooldownEndMs - nowMs) / 1000UL), FAN_MAX_RUN_S);
+      return;
+    }
+    fanInCooldown = false;
+    if (!fanRunActive) {
+      fanRunActive = true;
+      fanRunStartMs = nowMs;
+    }
+    uint32_t usedMs = nowMs - fanRunStartMs;
+    uint32_t leftS = (usedMs >= maxRunMs) ? 0 : (maxRunMs - usedMs) / 1000UL;
+    if (leftS == 0) {
+      Serial.printf("[GW %lu] FAN_CMD ON blocked: fan already ran %us continuously -> OFF\n",
+                    nowMs, FAN_MAX_RUN_S);
+      fanRunActive = false;
+      fanInCooldown = true;
+      fanCooldownEndMs = nowMs + (uint32_t)FAN_COOLDOWN_S * 1000UL;
+      FanCmdRequest off = req;
+      off.fanOn = 0;
+      off.durationS = 0;
+      off.logDoorLatency = false;
+      sendFanCmdToNodeA(off);
+      return;
+    }
+    if (durationS == 0 || durationS > leftS) {
+      Serial.printf("[GW %lu] FAN_CMD duration %us capped to %lus (max run %us)\n",
+                    nowMs, req.durationS, (unsigned long)leftS, FAN_MAX_RUN_S);
+      durationS = (uint16_t)leftS;
+    }
+    fanRunEndMs = nowMs + (uint32_t)durationS * 1000UL;
+    if (fanRunEndMs - fanRunStartMs >= maxRunMs) {
+      fanInCooldown = true; // this command runs to the cap; rest afterwards
+      fanCooldownEndMs = fanRunEndMs + (uint32_t)FAN_COOLDOWN_S * 1000UL;
+    }
+  } else {
+    if (fanRunActive) {
+      fanInCooldown = false; // switched off before reaching the cap: no rest needed
+    }
+    fanRunActive = false;
+  }
+
   // Drain stale fan ACKs
   FanAckItem stale;
   while (xQueueReceive(fanAckQueue, &stale, 0) == pdTRUE) {}
@@ -423,7 +481,7 @@ static void sendFanCmdToNodeA(const FanCmdRequest &req) {
   cmd.h.seq      = ++gwTxSeq;
   cmd.h.ms       = millis();
   cmd.fan_on     = req.fanOn;
-  cmd.duration_s = req.durationS;
+  cmd.duration_s = durationS;
   cmd.reason     = req.reason;
 
   if (req.logDoorLatency) {

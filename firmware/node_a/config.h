@@ -11,7 +11,7 @@
 // --- Pin Map (Contract §6) ---
 // NOTE: ESP-NOW uses the Wi-Fi radio, so ADC2 pins DO NOT WORK.
 //       Analog sensors (LDR) MUST be on ADC1 (GPIO32-39).
-#define PIN_ONEWIRE               4       // DS18B20 x2 on one OneWire bus (4.7k pull-up to 3.3V)
+#define PIN_ONEWIRE               27      // (was GPIO4) DS18B20 x2 on one OneWire bus (4.7k pull-up to 3.3V)
 #define PIN_LDR                   34      // LDR module AO (ADC1, input-only)
 #define PIN_FAN                   25      // 5V fan via NPN transistor (GPIO25 -> 1k -> base)
 #define PIN_LED                   2       // On-board status LED
@@ -22,7 +22,7 @@
 #define GATEWAY_MAC               {0x38, 0x3E, 0x51, 0x47, 0xF1, 0xB0}
 
 // Hotspot SSID used ONLY to discover which Wi-Fi channel the Gateway is on (no password needed).
-#define WIFI_SSID                 "pn"
+#define WIFI_SSID                 "dontAskAnything"
 #define DEFAULT_WIFI_CHANNEL      1       // Fallback channel if SSID not found during scan
 #define CHANNEL_RESCAN_TIMEOUT_MS 10000UL // Rescan Wi-Fi channel if no ACK received for 10 s
 
@@ -44,8 +44,8 @@
 // --- DS18B20 Sensor Addresses ---
 // Leave all-zero during initial bring-up to fall back to bus index 0 = air, 1 = food.
 // Boot log prints the detected 8-byte ROM addresses; copy them here once identified.
-#define DS_ADDR_AIR  {0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00}
-#define DS_ADDR_FOOD {0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00}
+#define DS_ADDR_AIR  {0x28, 0xA2, 0x3C, 0x01, 0x00, 0x00, 0x00, 0x06}  // 28A23C0100000006
+#define DS_ADDR_FOOD {0x28, 0xC6, 0x28, 0x26, 0x00, 0x00, 0x00, 0x8C}  // 28C628260000008C
 
 // --- LDR (Fridge Lamp) Calibration ---
 // Many 3-pin/4-pin LDR modules output LOWER voltage when bright (LDR to GND, pull-up to VCC).
@@ -59,7 +59,7 @@
 #define CAL_PRINT_INTERVAL_MS     500UL   // Print rate when serial key 'c' enables CALIBRATE mode
 
 // --- Fan Actuator Safety Failsafes ---
-#define FAN_MAX_ON_S              600UL   // Hard failsafe: max continuous fan run without fresh cmd (s)
+#define FAN_MAX_ON_S              300UL   // Hard failsafe: max continuous fan run (s); matches Gateway FAN_MAX_RUN_S
 #define FAN_LOCAL_TEST_S          30UL    // Duration when toggled locally via serial key 'f' (s)
 
 // --- Debug ---

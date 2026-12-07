@@ -57,3 +57,12 @@ telemetry.csv
 .DS_Store
 Thumbs.db
 desktop.ini
+
+# ---------------------------------------------------------------------------
+# Data exported from the web dashboard (raw copies at the repo root).
+# The copy the web page ships with lives in web/public/data/ and IS tracked.
+# ---------------------------------------------------------------------------
+/smart-fridge-guard-*.csv
+
+# Claude Code per-user settings (launch.json is shared)
+.claude/settings.local.json

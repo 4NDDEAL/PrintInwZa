@@ -151,7 +151,7 @@ describe('MockFridgeClient manual signal controls', () => {
 
     const tempShadow = client.triggerMockScenario?.('TEMP_HIGH');
     expect(tempShadow?.alert).toBe('TEMP_HIGH');
-    expect(tempShadow?.t_food).toBe(8.6);
+    expect(tempShadow?.t_food).toBe(13.6);
 
     client.setMockTelemetry?.({ t_food: 6.8, door: 1 });
     expect(latestShadow).not.toBeNull();

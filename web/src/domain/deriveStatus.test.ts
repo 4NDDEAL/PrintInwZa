@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { FridgeShadow, RecordedSample } from '../types/fridge';
 import {
   buildCsvContent,
+  buildEventsCsvContent,
   computeLatencyStats,
   computeSampleLatencyMs,
   deriveStatus,
@@ -80,8 +81,8 @@ describe('deriveStatus', () => {
     expect(atEight.state).toBe('WARNING');
   });
 
-  it('returns ALERT when t_food exceeds 8 C', () => {
-    const shadow = makeShadow({ t_food: 8.1 });
+  it('returns ALERT when t_food exceeds 13 C', () => {
+    const shadow = makeShadow({ t_food: 13.1 });
     const res = deriveStatus(shadow, baseNow, baseNow - 500);
     expect(res.state).toBe('ALERT');
   });
@@ -101,7 +102,7 @@ describe('deriveStatus', () => {
   });
 
   it('gives ALERT priority over WARNING when both conditions occur', () => {
-    const shadow = makeShadow({ door: 1, t_food: 8.5 });
+    const shadow = makeShadow({ door: 1, t_food: 13.5 });
     const res = deriveStatus(shadow, baseNow, baseNow - 500);
     expect(res.state).toBe('ALERT');
   });
@@ -148,5 +149,18 @@ describe('latency and CSV helpers', () => {
     expect(lines).toHaveLength(2);
     expect(lines[0]).toContain('seq_a,seq_b,age_a_s,age_b_s');
     expect(lines[1]).toContain('"TEMP_HIGH, check"');
+  });
+});
+
+describe('buildEventsCsvContent', () => {
+  it('writes events oldest-first and escapes messages', () => {
+    const csv = buildEventsCsvContent([
+      { id: 'b', ev: 'alert', code: 'DOOR_LEFT_OPEN', msg: 'open, "long"', ts: 2000 },
+      { id: 'a', ev: 'fan_cmd', fan: 1, duration_s: 30, ts: 1000 },
+    ]);
+    const lines = csv.split('\n');
+    expect(lines[0]).toBe('time_iso,ts,ev,code,node,seq,fan,duration_s,msg');
+    expect(lines[1]).toContain(',1000,fan_cmd,,,,1,30,');
+    expect(lines[2]).toContain(',2000,alert,DOOR_LEFT_OPEN,,,,,"open, ""long"""');
   });
 });

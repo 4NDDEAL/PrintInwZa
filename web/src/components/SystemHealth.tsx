@@ -3,9 +3,11 @@ import {
   ChevronDown,
   ChevronUp,
   Download,
+  ListChecks,
   Radio,
   Router,
   Server,
+  Trash2,
 } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import {
@@ -19,6 +21,11 @@ interface SystemHealthProps {
   latencyStats: LatencyStats;
   recordedCount: number;
   onExportCsv: () => void;
+  eventCount?: number;
+  onExportEventsCsv?: () => void;
+  /** True when live samples are being backed up to this browser's localStorage. */
+  localLogEnabled?: boolean;
+  onClearLocalLog?: () => void;
 }
 
 function getNodeStatusMeta(ageSeconds: number | undefined) {
@@ -59,6 +66,10 @@ export function SystemHealth({
   latencyStats,
   recordedCount,
   onExportCsv,
+  eventCount = 0,
+  onExportEventsCsv,
+  localLogEnabled = false,
+  onClearLocalLog,
 }: SystemHealthProps) {
   // Open by default on laptop/desktop (>= 1024 px) for demo visibility; collapsible on phone
   const [isOpen, setIsOpen] = useState<boolean>(() => {
@@ -120,6 +131,30 @@ export function SystemHealth({
           <Download className="h-4 w-4 text-[var(--accent)]" aria-hidden="true" />
           <span>Export CSV ({recordedCount})</span>
         </button>
+        {onExportEventsCsv && (
+          <button
+            type="button"
+            onClick={onExportEventsCsv}
+            disabled={eventCount === 0}
+            title="Export เหตุการณ์ (แจ้งเตือน, ประตู, พัดลม) เป็นไฟล์ CSV"
+            className="inline-flex min-h-[44px] shrink-0 items-center justify-center gap-2 rounded-[10px] border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3.5 text-xs font-semibold text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-subtle)] disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            <ListChecks className="h-4 w-4 text-[var(--accent)]" aria-hidden="true" />
+            <span>Export เหตุการณ์ ({eventCount})</span>
+          </button>
+        )}
+        {localLogEnabled && onClearLocalLog && (
+          <button
+            type="button"
+            onClick={onClearLocalLog}
+            disabled={recordedCount === 0}
+            title="ข้อมูลจริงถูกบันทึกไว้ในเครื่องนี้ (localStorage) และกลับมาหลังรีเฟรช"
+            className="inline-flex min-h-[44px] shrink-0 items-center justify-center gap-2 rounded-[10px] border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3.5 text-xs font-semibold text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-subtle)] disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            <Trash2 className="h-4 w-4" aria-hidden="true" />
+            <span>ล้าง log ในเครื่อง</span>
+          </button>
+        )}
       </div>
 
       {isOpen && (

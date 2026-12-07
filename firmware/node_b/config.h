@@ -21,7 +21,7 @@
 // --- Wi-Fi / ESP-NOW Discovery (Contract §4) ---
 // Replace GATEWAY_MAC with your Gateway's STA MAC address printed at Gateway boot.
 #define GATEWAY_MAC               {0x38, 0x3E, 0x51, 0x47, 0xF1, 0xB0}
-#define WIFI_SSID                 "pn"
+#define WIFI_SSID                 "dontAskAnything"
 #define DEFAULT_WIFI_CHANNEL      1       // Fallback channel if SSID not found during scan
 #define CHANNEL_RESCAN_TIMEOUT_MS 10000UL // Rescan Wi-Fi channel if no ACK received for 10 s
 

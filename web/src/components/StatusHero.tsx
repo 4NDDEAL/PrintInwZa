@@ -6,7 +6,7 @@ import {
   Thermometer,
   Wind,
 } from 'lucide-react';
-import { formatTemp } from '../domain/deriveStatus';
+import { FOOD_TEMP_ALERT_C, formatTemp } from '../domain/deriveStatus';
 import type { FridgeShadow, OverallStatusResult } from '../types/fridge';
 
 interface StatusHeroProps {
@@ -55,7 +55,7 @@ export function StatusHero({ status, shadow, flashKey }: StatusHeroProps) {
 
   const StatusIcon = palette.icon;
   const foodTempVal = shadow?.t_food ?? null;
-  const foodTempOutOfRange = foodTempVal !== null && foodTempVal > 8;
+  const foodTempOutOfRange = foodTempVal !== null && foodTempVal > FOOD_TEMP_ALERT_C;
 
   return (
     <section
@@ -121,7 +121,7 @@ export function StatusHero({ status, shadow, flashKey }: StatusHeroProps) {
             </span>
           </div>
           <p className="mt-1 text-xs text-[var(--text-muted)]">
-            ปลอดภัย ≤ 6°C · อันตราย &gt; 8°C
+            ปลอดภัย ≤ 6°C · อันตราย &gt; {FOOD_TEMP_ALERT_C}°C
           </p>
         </div>
 

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AiAndAmbientStrip } from './components/AiAndAmbientStrip';
 import { EventTimeline } from './components/EventTimeline';
 import { MockSimulatorPanel } from './components/MockSimulatorPanel';
+import { SensorDayPage } from './components/SensorDayPage';
 import { StateTiles } from './components/StateTiles';
 import { StatusHero } from './components/StatusHero';
 import { SystemHealth } from './components/SystemHealth';
@@ -32,7 +33,19 @@ import {
   type BlynkConfig,
 } from './data/fridgeClient';
 import {
+  MAX_LOCAL_EVENTS,
+  MAX_LOCAL_SAMPLES,
+  clearLocalLog,
+  eventKey,
+  loadLocalEvents,
+  loadLocalSamples,
+  shouldRecordSample,
+  saveLocalEvents,
+  saveLocalSamples,
+} from './data/localLog';
+import {
   buildCsvContent,
+  buildEventsCsvContent,
   computeLatencyStats,
   computeSampleLatencyMs,
   deriveStatus,
@@ -48,10 +61,31 @@ import type {
 } from './types/fridge';
 
 const THEME_STORAGE_KEY = 'sfg-theme-pref';
-const MAX_RECORDED_SAMPLES = 2000;
+const MAX_RECORDED_SAMPLES = MAX_LOCAL_SAMPLES;
 const MAX_TIMELINE_EVENTS = 20;
 
+type AppView = 'live' | 'day';
+const DAY_VIEW_HASH = '#/day';
+const viewFromHash = (): AppView =>
+  typeof window !== 'undefined' && window.location.hash === DAY_VIEW_HASH ? 'day' : 'live';
+
+const VIEW_TABS: { id: AppView; label: string; hash: string }[] = [
+  { id: 'live', label: 'แดชบอร์ดสด', hash: '#/' },
+  { id: 'day', label: 'ข้อมูลทั้งวัน (แยกเซนเซอร์)', hash: DAY_VIEW_HASH },
+];
+
 export function App() {
+  const [view, setView] = useState<AppView>(viewFromHash);
+
+  useEffect(() => {
+    // Only "#/..." hashes are page routes; in-page anchors (#main-content, #sensor-*) keep the view.
+    const onHashChange = () => {
+      if (window.location.hash === '' || window.location.hash.startsWith('#/')) setView(viewFromHash());
+    };
+    window.addEventListener('hashchange', onHashChange);
+    return () => window.removeEventListener('hashchange', onHashChange);
+  }, []);
+
   const [dataMode, setDataMode] = useState<DataSourceMode>(() =>
     resolveInitialDataMode(),
   );
@@ -112,8 +146,16 @@ export function App() {
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const [flashKey, setFlashKey] = useState<number>(0);
 
-  const [events, setEvents] = useState<FridgeEvent[]>([]);
-  const [recordedSamples, setRecordedSamples] = useState<RecordedSample[]>([]);
+  // Live (cloud) data is restored from this browser's local log; mock data is never stored.
+  const [events, setEvents] = useState<FridgeEvent[]>(() =>
+    dataMode === 'cloud' ? loadLocalEvents().slice(0, MAX_TIMELINE_EVENTS) : [],
+  );
+  const [recordedSamples, setRecordedSamples] = useState<RecordedSample[]>(() =>
+    dataMode === 'cloud' ? loadLocalSamples() : [],
+  );
+  const localEventsRef = useRef<FridgeEvent[]>(
+    dataMode === 'cloud' ? loadLocalEvents() : [],
+  );
 
   const [range, setRange] = useState<HistoryRange>('1h');
   const [history, setHistory] = useState<HistoryResult>({
@@ -188,6 +230,7 @@ export function App() {
 
         const latencyMs = computeSampleLatencyMs(nextShadow.ts, receivedAtMs);
         setRecordedSamples((prev) => {
+          if (!shouldRecordSample(prev[prev.length - 1], nextShadow, latencyMs)) return prev;
           const next = [...prev, { receivedAtMs, latencyMs, shadow: nextShadow }];
           return next.length > MAX_RECORDED_SAMPLES
             ? next.slice(next.length - MAX_RECORDED_SAMPLES)
@@ -195,7 +238,16 @@ export function App() {
         });
       },
       (event) => {
-        setEvents((prev) => [event, ...prev].slice(0, MAX_TIMELINE_EVENTS));
+        // A fresh client re-reads Blynk's latest event (V1) after every reload or mode switch:
+        // ignore an event this page already has instead of logging another copy.
+        const key = eventKey(event);
+        const known = (list: FridgeEvent[]) => list.some((e) => eventKey(e) === key);
+        if (!client.isMockMode && known(localEventsRef.current)) return;
+        setEvents((prev) => (known(prev) ? prev : [event, ...prev].slice(0, MAX_TIMELINE_EVENTS)));
+        if (!client.isMockMode) {
+          localEventsRef.current = [event, ...localEventsRef.current].slice(0, MAX_LOCAL_EVENTS);
+          saveLocalEvents(localEventsRef.current);
+        }
       },
     );
 
@@ -204,6 +256,20 @@ export function App() {
       unsubData();
     };
   }, [client]);
+
+  // Back up live samples to localStorage so a refresh or closed tab keeps the recording.
+  useEffect(() => {
+    if (client.isMockMode) return;
+    saveLocalSamples(recordedSamples);
+  }, [client, recordedSamples]);
+
+  const handleClearLocalLog = useCallback(() => {
+    if (!window.confirm('ลบข้อมูลที่บันทึกไว้ในเครื่องนี้ทั้งหมด? (ควร Export CSV ก่อน)')) return;
+    clearLocalLog();
+    localEventsRef.current = [];
+    setRecordedSamples([]);
+    setEvents([]);
+  }, []);
 
   // Refresh chart history when range changes or every 15s (plus on new packets in live session)
   useEffect(() => {
@@ -237,14 +303,13 @@ export function App() {
     [client],
   );
 
-  const handleExportCsv = useCallback(() => {
-    if (recordedSamples.length === 0) return;
-    const csv = buildCsvContent(recordedSamples);
-    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+  const downloadCsv = useCallback((csv: string, prefix: string) => {
+    // BOM so Excel opens Thai text correctly.
+    const blob = new Blob([String.fromCharCode(0xfeff) + csv], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `smart-fridge-guard-${new Date()
+    a.download = `${prefix}-${new Date()
       .toISOString()
       .slice(0, 19)
       .replace(/[:T]/g, '-')}.csv`;
@@ -252,7 +317,20 @@ export function App() {
     a.click();
     document.body.removeChild(a);
     URL.revokeObjectURL(url);
-  }, [recordedSamples]);
+  }, []);
+
+  const handleExportCsv = useCallback(() => {
+    if (recordedSamples.length === 0) return;
+    downloadCsv(buildCsvContent(recordedSamples), 'smart-fridge-guard');
+  }, [recordedSamples, downloadCsv]);
+
+  // Live mode exports the full local event log; mock mode exports what the timeline shows.
+  const exportableEvents = client.isMockMode ? events : localEventsRef.current;
+  const handleExportEventsCsv = useCallback(() => {
+    const list = client.isMockMode ? events : localEventsRef.current;
+    if (list.length === 0) return;
+    downloadCsv(buildEventsCsvContent(list), 'smart-fridge-guard-events');
+  }, [client, events, downloadCsv]);
 
   const handleDataModeChange = useCallback(
     (nextMode: DataSourceMode) => {
@@ -263,8 +341,10 @@ export function App() {
       setLastDiscordResult(null);
       setShadow(null);
       setLastReceivedMs(null);
-      setEvents([]);
-      setRecordedSamples([]);
+      const restoredEvents = nextMode === 'cloud' ? loadLocalEvents() : [];
+      localEventsRef.current = restoredEvents;
+      setEvents(restoredEvents.slice(0, MAX_TIMELINE_EVENTS));
+      setRecordedSamples(nextMode === 'cloud' ? loadLocalSamples() : []);
       setDoorClosedSinceMs(null);
       setCompStateSinceMs(null);
       prevDoorRef.current = null;
@@ -282,8 +362,7 @@ export function App() {
     saveBlynkConfig(cfg);
     setShadow(null);
     setLastReceivedMs(null);
-    setEvents([]);
-    setRecordedSamples([]);
+    // Keep the local log: changing the token must not wipe recorded data.
     setCloudConfigVersion((v) => v + 1);
   }, []);
 
@@ -400,7 +479,33 @@ export function App() {
         onThemeChange={setTheme}
       />
 
-      {dataMode === 'mock' && (
+      <nav
+        aria-label="เลือกหน้า"
+        className="mx-auto flex max-w-[1360px] gap-1 border-b border-[var(--border-hairline)] px-4 sm:px-6"
+      >
+        {VIEW_TABS.map((tab) => (
+          <a
+            key={tab.id}
+            href={tab.hash}
+            aria-current={view === tab.id ? 'page' : undefined}
+            className={`-mb-px inline-flex min-h-[44px] items-center border-b-2 px-3 text-sm font-medium ${
+              view === tab.id
+                ? 'border-[var(--accent)] text-[var(--text-primary)]'
+                : 'border-transparent text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+            }`}
+          >
+            {tab.label}
+          </a>
+        ))}
+      </nav>
+
+      {view === 'day' && (
+        <main id="main-content" className="mx-auto max-w-[1360px] px-4 py-4 sm:px-6 sm:py-6">
+          <SensorDayPage />
+        </main>
+      )}
+
+      {view === 'live' && dataMode === 'mock' && (
         <MockSimulatorPanel
           shadow={shadow}
           autoCycle={autoCycle}
@@ -418,6 +523,7 @@ export function App() {
         />
       )}
 
+      {view === 'live' && (
       <main
         id="main-content"
         className="mx-auto max-w-[1360px] px-4 py-4 sm:px-6 sm:py-6"
@@ -466,10 +572,15 @@ export function App() {
               latencyStats={latencyStats}
               recordedCount={recordedSamples.length}
               onExportCsv={handleExportCsv}
+              eventCount={exportableEvents.length}
+              onExportEventsCsv={handleExportEventsCsv}
+              localLogEnabled={!client.isMockMode}
+              onClearLocalLog={handleClearLocalLog}
             />
           </div>
         </div>
       </main>
+      )}
     </div>
   );
 }

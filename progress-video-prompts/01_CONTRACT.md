@@ -149,7 +149,7 @@ ESP-NOW uses the radio ⇒ **ADC2 pins do not work. Analog inputs must be on ADC
 
 | Board | Part | Pin | Notes |
 |---|---|---|---|
-| Node A | DS18B20 ×2 (one bus) | GPIO4 | 4.7 kΩ pull-up to 3.3 V. Identify which address is air vs food at boot. |
+| Node A | DS18B20 ×2 (one bus) | GPIO27 | 4.7 kΩ pull-up to 3.3 V. Identify which address is air vs food at boot. |
 | Node A | LDR module AO | GPIO34 | ADC1, input-only pin |
 | Node A | Fan via NPN (S8050/2N2222) | GPIO25 → 1 kΩ → base | Fan + to 5 V, fan − to collector, emitter GND, 1N4007 across fan (cathode to +5 V) |
 | Node B | MPU6050 SDA/SCL | GPIO21 / GPIO22 | I²C addr 0x68 |
