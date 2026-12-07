@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   GAP_MS,
   SENSORS,
+  buildRangeCsv,
   computeSensorStats,
   downsampleSeries,
   parseReadingsCsv,
@@ -18,6 +19,18 @@ const row = (iso: string, latency: number, tAir: string, roomT = '29.1', uptime 
   `${iso},0,${latency},${tAir},1.5,0,0,0,0.001,0,0,${roomT},66,0,0.5,0,COMPRESSOR_STOPPED,1,1,0,0,0,0,100,100,0,-45,${uptime},gw-0.1.0`;
 
 describe('parseReadingsCsv', () => {
+  it('exports the applied rows with original header, raw units and quoted Thai cells', () => {
+    const header = 'received_iso,latency_ms,uptime_s,extra';
+    const first = '2026-12-07T04:00:00Z,2000,3600,"ตู้, เย็น"';
+    const second = '2026-12-07T05:00:00Z,90000,7200,"มี ""คำพูด"""';
+    const rows = parseReadingsCsv('\uFEFF' + [header, second, first].join('\r\n'));
+    const selected = rowsInRange(rows, rows[0].t, rows[0].t);
+    expect(buildRangeCsv(selected)).toBe(`\uFEFF${header}\r\n${first}\r\n`);
+    expect(buildRangeCsv(rows)).toContain(second);
+    expect(buildRangeCsv([])).toBe('');
+    expect(parseReadingsCsv(buildRangeCsv(rows))).toEqual(rows);
+  });
+
   it('reads values, strips the BOM, scales and flags stale rows', () => {
     const csv = [
       HEADER,

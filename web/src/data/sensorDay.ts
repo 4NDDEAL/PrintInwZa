@@ -69,6 +69,9 @@ export const STALE_LATENCY_MS = RECORD_MAX_LATENCY_MS;
 export const GAP_MS = 90_000;
 
 export interface DayRow {
+  /** Original CSV text, before numeric scaling, including unknown columns. */
+  csvHeader?: string;
+  csvLine?: string;
   /** Browser receive time (ms). */
   t: number;
   stale: boolean;
@@ -135,7 +138,7 @@ function toNumber(raw: string | undefined): number | null {
  * means the file is not a readings export (e.g. the events CSV).
  */
 export function parseReadingsCsv(text: string): DayRow[] {
-  const lines = text.replace(/^﻿/, '').split(/\r?\n/).filter((l) => l.trim() !== '');
+  const lines = text.replace(/^\uFEFF/, '').split(/\r?\n/).filter((l) => l.trim() !== '');
   if (lines.length === 0) return [];
   const header = splitCsvLine(lines[0]).map((h) => h.trim());
   const idx = (name: string) => header.indexOf(name);
@@ -157,10 +160,18 @@ export function parseReadingsCsv(text: string): DayRow[] {
       const n = i >= 0 ? toNumber(cells[i]) : null;
       values[def.key] = n === null ? null : n * (def.scale ?? 1);
     }
-    rows.push({ t, stale: latency !== null && latency >= STALE_LATENCY_MS, values });
+    rows.push({ t, stale: latency !== null && latency >= STALE_LATENCY_MS, values,
+      csvHeader: lines[0], csvLine: line });
   }
   rows.sort((a, b) => a.t - b.t);
   return rows;
+}
+
+/** Export original cells and header, with a UTF-8 BOM for Excel. */
+export function buildRangeCsv(rows: DayRow[]): string {
+  const originals = rows.filter((r) => !r.gap && r.csvLine !== undefined);
+  if (!originals.length) return '';
+  return '\uFEFF' + [originals[0].csvHeader, ...originals.map((r) => r.csvLine)].join('\r\n') + '\r\n';
 }
 
 /** Stats per sensor over non-stale rows. */

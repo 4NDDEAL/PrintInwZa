@@ -8,6 +8,25 @@ describe('Blynk HTTPS client', () => {
   beforeEach(() => { vi.useFakeTimers(); });
   afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
 
+  it('accepts optional gateway diagnostics and clears them for older snapshots', async () => {
+    const snapshots = [{ ntp_ok: 0, wifi_drops: 0 }, { ntp_ok: 1, ntp_age_s: 42, wifi_drops: 3 }, {}];
+    const fetcher = vi.fn();
+    snapshots.forEach((diagnostics, i) => fetcher.mockResolvedValueOnce({
+      ok: true, json: async () => ({ v0: JSON.stringify({ data: { ts: Date.now() + i, ...diagnostics } }) }),
+    }));
+    vi.stubGlobal('fetch', fetcher);
+    const onShadow = vi.fn();
+    const stop = createFridgeClient('cloud', config).subscribe(onShadow, vi.fn());
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      expect(onShadow.mock.calls.at(-1)?.[0]).toMatchObject({ ntp_ok: 0, wifi_drops: 0, ntp_age_s: undefined });
+      await vi.advanceTimersByTimeAsync(3000);
+      expect(onShadow.mock.calls.at(-1)?.[0]).toMatchObject(snapshots[1]);
+      await vi.advanceTimersByTimeAsync(3000);
+      expect(onShadow.mock.calls.at(-1)?.[0]).toMatchObject({ ntp_ok: undefined, ntp_age_s: undefined, wifi_drops: undefined });
+    } finally { stop(); }
+  });
+
   it('restricts token destinations to Blynk hosts', () => {
     expect(isValidBlynkServer('sgp1.blynk.cloud')).toBe(true);
     expect(isValidBlynkServer('blynk.cloud')).toBe(true);

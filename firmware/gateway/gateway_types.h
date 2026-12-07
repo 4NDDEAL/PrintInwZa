@@ -139,6 +139,7 @@ void        resetAllStats();
 float    computeNodePdr(const NodeStats &ns);
 uint32_t computeNodeMissed(const NodeStats &ns);
 uint64_t getEpochMs();
+uint32_t getWifiDrops();
 void     printLastShadowJson();
 void     enqueueTestAlert(const char *source);
 

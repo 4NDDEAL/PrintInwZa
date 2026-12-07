@@ -24,6 +24,7 @@
 #include <esp_task_wdt.h>
 #include <DHT.h>
 #include <math.h>
+#include <atomic>
 
 #include "config.h"
 #include "secrets_loader.h"
@@ -54,6 +55,13 @@ TaskHandle_t notifyTaskHandle   = nullptr;
 
 static DHT dht(PIN_DHT22, DHT_TYPE);
 static uint16_t gwTxSeq = 0;
+static std::atomic<uint32_t> wifiDrops{0};
+// Only the Wi-Fi event task touches the outage state.
+static bool wifiWasConnected = false;
+static bool wifiOutage = false;
+static uint32_t wifiDisconnectedMs = 0;
+
+uint32_t getWifiDrops() { return wifiDrops.load(); }
 static const uint32_t kRetryBackoffs[MAX_TX_RETRIES] = {
   RETRY_BACKOFF_1_MS, RETRY_BACKOFF_2_MS, RETRY_BACKOFF_3_MS
 };
@@ -676,6 +684,11 @@ void setup() {
   WiFi.onEvent([](WiFiEvent_t event, WiFiEventInfo_t info) {
     (void)event;
     uint8_t reason = info.wifi_sta_disconnected.reason;
+    if (wifiWasConnected && !wifiOutage) {
+      wifiOutage = true;
+      wifiDisconnectedMs = millis();
+      wifiDrops.fetch_add(1);
+    }
     const char *hint = "connection lost; see Wi-Fi reason code";
     switch (reason) {
       case WIFI_REASON_NO_AP_FOUND:
@@ -693,8 +706,18 @@ void setup() {
         hint = "no compatible hotspot security; check WPA2 settings";
         break;
     }
-    Serial.printf("[GW %lu] Wi-Fi disconnected: reason=%u (%s)\n", millis(), reason, hint);
+    Serial.printf("[GW %lu] [WIFI] disconnected reason=%u at %lu ms (%s)\n",
+                  millis(), reason, millis(), hint);
   }, ARDUINO_EVENT_WIFI_STA_DISCONNECTED);
+  WiFi.onEvent([](WiFiEvent_t, WiFiEventInfo_t) {
+    if (wifiOutage) {
+      Serial.printf("[GW %lu] [WIFI] reconnected after %.1f s, drops=%lu\n",
+                    millis(), (uint32_t)(millis() - wifiDisconnectedMs) / 1000.0,
+                    (unsigned long)getWifiDrops());
+    }
+    wifiWasConnected = true;
+    wifiOutage = false;
+  }, ARDUINO_EVENT_WIFI_STA_GOT_IP);
 
   Serial.printf("[GW %lu] Connecting to Wi-Fi \"%s\"...\n", millis(), WIFI_SSID);
   WiFi.begin(WIFI_SSID, WIFI_PASS);

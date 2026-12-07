@@ -223,6 +223,9 @@ const CSV_COLUMNS = [
   'rssi',
   'uptime_s',
   'fw',
+  'ntp_ok',
+  'ntp_age_s',
+  'wifi_drops',
 ] as const;
 
 function escapeCsvCell(value: string | number | null): string {
@@ -267,6 +270,9 @@ export function buildCsvContent(samples: RecordedSample[]): string {
       rssi: shadow.rssi,
       uptime_s: shadow.uptime_s,
       fw: shadow.fw,
+      ntp_ok: shadow.ntp_ok ?? null,
+      ntp_age_s: shadow.ntp_age_s ?? null,
+      wifi_drops: shadow.wifi_drops ?? null,
     };
     return CSV_COLUMNS.map((col) => escapeCsvCell(record[col])).join(',');
   });

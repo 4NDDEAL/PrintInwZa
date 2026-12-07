@@ -171,6 +171,9 @@ function normalizeShadow(raw: Record<string, unknown>, prev: FridgeShadow | null
     uptime_s: toNum(d.uptime_s, prev?.uptime_s ?? 0),
     fw: typeof d.fw === 'string' ? d.fw : (prev?.fw ?? 'gw-0.1.0'),
     ts: toNum(d.ts, prev?.ts ?? 0),
+    ntp_ok: d.ntp_ok === 0 || d.ntp_ok === 1 ? d.ntp_ok : undefined,
+    ntp_age_s: toNullableNum(d.ntp_age_s) ?? undefined,
+    wifi_drops: toNullableNum(d.wifi_drops) ?? undefined,
   };
 }
 

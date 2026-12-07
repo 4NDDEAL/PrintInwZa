@@ -14,6 +14,7 @@ import {
 import {
   SENSORS,
   SENSOR_GROUPS,
+  buildRangeCsv,
   computeSensorStats,
   downsampleSeries,
   parseReadingsCsv,
@@ -315,6 +316,19 @@ export const SensorDayPage = memo(function SensorDayPage() {
   const stats = useMemo(() => computeSensorStats(visibleRows), [visibleRows]);
   const statsByKey = useMemo(() => new Map(stats.map((s) => [s.key, s])), [stats]);
   const isFullRange = !isPending && selected[0] <= bounds[0] && selected[1] >= bounds[1];
+  const exportRange = () => {
+    if (!visibleRows.length) return;
+    const url = URL.createObjectURL(new Blob([buildRangeCsv(visibleRows)], { type: 'text/csv;charset=utf-8' }));
+    const hhmm = (ms: number) => {
+      const date = new Date(ms);
+      return `${String(date.getHours()).padStart(2, '0')}${String(date.getMinutes()).padStart(2, '0')}`;
+    };
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `smart-fridge-guard-${hhmm(applied[0])}-${hhmm(applied[1])}.csv`;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
 
   return (
     <div className="flex flex-col gap-4">
@@ -419,6 +433,14 @@ export const SensorDayPage = memo(function SensorDayPage() {
               >
                 <RotateCcw size={14} aria-hidden="true" /> ดูทั้งหมด
               </button>
+              <button
+                type="button"
+                onClick={exportRange}
+                disabled={!visibleRows.length}
+                className="inline-flex min-h-[36px] items-center rounded-lg border border-[var(--border-strong)] px-3 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] disabled:cursor-default disabled:opacity-40"
+              >
+                Export ช่วงนี้ (CSV)
+              </button>
               </div>
             </div>
             <TimeRangeSlider
@@ -431,6 +453,34 @@ export const SensorDayPage = memo(function SensorDayPage() {
               onCommit={applyDraft}
               format={(ms) => `${timeFmt(ms)} น.`}
             />
+            <div className="mb-2 flex flex-wrap gap-2" aria-label="เลือกช่วงเวลาด่วน">
+              {[1, 3, 6].map((hours) => {
+                const span = hours * 3_600_000;
+                const from = Math.max(bounds[0], bounds[1] - span);
+                const active = applied[0] === from && applied[1] === bounds[1];
+                const disabled = !summary || summary.startMs === null || summary.endMs === null
+                  || summary.endMs - summary.startMs < span;
+                return (
+                  <button
+                    key={hours}
+                    type="button"
+                    disabled={disabled}
+                    aria-pressed={active && !disabled}
+                    onClick={() => {
+                      setRange([from, bounds[1]]);
+                      setDraft(null);
+                    }}
+                    className={`min-h-[36px] rounded-lg border px-3 text-xs font-medium disabled:cursor-default disabled:opacity-40 ${
+                      active && !disabled
+                        ? 'border-[var(--accent)] bg-[var(--accent)] text-white'
+                        : 'border-[var(--border-strong)] text-[var(--text-primary)] hover:bg-[var(--bg-subtle)]'
+                    }`}
+                  >
+                    {hours} ชม.ล่าสุด
+                  </button>
+                );
+              })}
+            </div>
             <div className="flex justify-between text-xs text-[var(--text-muted)]" aria-hidden="true">
               <span className="tabular-nums">{timeFmt(bounds[0])}</span>
               <span className="tabular-nums">{timeFmt(bounds[1])}</span>

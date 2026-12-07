@@ -152,6 +152,17 @@ describe('latency and CSV helpers', () => {
   });
 });
 
+describe('gateway diagnostics CSV', () => {
+  it('exports diagnostics and leaves absent fields blank for old recordings', () => {
+    const sample = { receivedAtMs: 1763280000150, latencyMs: 150, shadow: makeShadow() };
+    const csv = buildCsvContent([sample, { ...sample, shadow: makeShadow({ ntp_ok: 0, ntp_age_s: 42, wifi_drops: 3 }) }]);
+    const lines = csv.split('\n');
+    expect(lines[0]).toMatch(/,ntp_ok,ntp_age_s,wifi_drops$/);
+    expect(lines[1]).toMatch(/,,,$/);
+    expect(lines[2]).toMatch(/,0,42,3$/);
+  });
+});
+
 describe('buildEventsCsvContent', () => {
   it('writes events oldest-first and escapes messages', () => {
     const csv = buildEventsCsvContent([

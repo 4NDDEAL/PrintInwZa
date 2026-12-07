@@ -44,9 +44,38 @@ npm run dev
 
 ```bash
 cd web
+npm run lint    # ตรวจโค้ด TypeScript และกฎ React Hooks
 npm test        # รัน Vitest ทดสอบ deriveStatus, latency และ CSV export
 npm run build   # ตรวจ TypeScript และสร้างไฟล์ Production ใน web/dist/
 ```
+
+### ขนาด JavaScript หลังแยกหน้า `#/day`
+
+ผล `npm run build` วันที่ 7 ธันวาคม 2026 (ขนาด minified):
+
+| ไฟล์ | ก่อนแก้ | หลังแก้ |
+| --- | ---: | ---: |
+| JS หลัก | 759.34 kB | 742.37 kB |
+| SensorDayPage (โหลดเมื่อเปิดหน้า) | รวมในไฟล์หลัก | 20.34 kB |
+
+หน้าแดชบอร์ดสดยังใช้ Recharts จึงยังมีคำเตือน chunk หลักเกิน 500 kB
+หากต้องการแยกไลบรารีต่อ แนะนำทดลองเพิ่มใน `defineConfig` ของ `vite.config.ts`:
+
+```ts
+build: {
+  rollupOptions: {
+    output: {
+      manualChunks: {
+        'vendor-react': ['react', 'react-dom'],
+        'vendor-charts': ['recharts'],
+      },
+    },
+  },
+},
+```
+
+ตัวอย่างนี้ยังไม่ได้เปิดใช้; ควร build และตรวจทั้ง `#/` กับ `#/day` หลังเปิดใช้
+การแยก vendor ช่วยแบ่งไฟล์และ cache แต่ไม่ได้ทำให้ขนาดดาวน์โหลดรวมลดลงเอง
 
 ## 4. วิธี Deploy ขึ้นเว็บสาธารณะ (สำหรับใช้เปิดบนมือถือและถ่ายวิดีโอ)
 

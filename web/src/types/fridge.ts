@@ -32,6 +32,9 @@ export interface FridgeShadow {
   uptime_s: number;
   fw: string;
   ts: number; // epoch ms from NTP (0 if unsynced)
+  ntp_ok?: BinaryFlag; // a real SNTP sync has occurred since boot
+  ntp_age_s?: number; // absent until the first SNTP sync
+  wifi_drops?: number;
 }
 
 export type FridgeEventType =

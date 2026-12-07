@@ -6,6 +6,8 @@
 #include <esp_task_wdt.h>
 #include <esp_arduino_version.h>
 #include <sys/time.h>
+#include <esp_sntp.h>
+#include <atomic>
 #include <math.h>
 #include <ctype.h>
 
@@ -69,6 +71,14 @@ static char lastShadowBuf[MQTT_BUFFER_SIZE] = "{}";
 static SemaphoreHandle_t shadowBufMutex = nullptr;
 static uint8_t initialWifiCh = 0;
 static bool ntpStarted = false;
+static std::atomic<bool> ntpSynced{false};
+static std::atomic<uint32_t> lastNtpSyncMs{0};
+
+static void onNtpSync(struct timeval *)
+{
+  lastNtpSyncMs.store(millis());
+  ntpSynced.store(true);
+}
 
 // -----------------------------------------------------------------------------
 // Helpers
@@ -281,6 +291,11 @@ static size_t buildShadowPayload(char *outBuf, size_t outSize, SfSnapshot *snapO
   data["uptime_s"] = uptimeS;
   data["fw"] = FW_VERSION;
   data["ts"] = ts;
+  const bool ntpOk = ntpSynced.load() && ts > 0;
+  data["ntp_ok"] = ntpOk ? 1 : 0;
+  if (ntpOk)
+    data["ntp_age_s"] = (uint32_t)(millis() - lastNtpSyncMs.load()) / 1000UL;
+  data["wifi_drops"] = getWifiDrops();
 
   size_t n = serializeJson(doc, outBuf, outSize);
   if (n > 0 && shadowBufMutex != nullptr &&
@@ -499,6 +514,7 @@ void mqttTask(void *pvParams)
   esp_task_wdt_add(nullptr);
 
   shadowBufMutex = xSemaphoreCreateMutex();
+  sntp_set_time_sync_notification_cb(onNtpSync);
   initialWifiCh = (uint8_t)WiFi.channel();
   Serial.printf("[GW] MQTT diagnostic v2; Arduino-ESP32 %d.%d.%d; IDF %s\n",
                 ESP_ARDUINO_VERSION_MAJOR, ESP_ARDUINO_VERSION_MINOR,

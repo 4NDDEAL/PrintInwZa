@@ -1,8 +1,7 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AiAndAmbientStrip } from './components/AiAndAmbientStrip';
 import { EventTimeline } from './components/EventTimeline';
 import { MockSimulatorPanel } from './components/MockSimulatorPanel';
-import { SensorDayPage } from './components/SensorDayPage';
 import { StateTiles } from './components/StateTiles';
 import { StatusHero } from './components/StatusHero';
 import { SystemHealth } from './components/SystemHealth';
@@ -68,6 +67,8 @@ import type {
   HistoryResult,
   RecordedSample,
 } from './types/fridge';
+
+const SensorDayPage = lazy(() => import('./components/SensorDayPage').then((module) => ({ default: module.SensorDayPage })));
 
 const THEME_STORAGE_KEY = 'sfg-theme-pref';
 const MAX_TIMELINE_EVENTS = 20;
@@ -357,7 +358,7 @@ export function App() {
         setEvents([]);
       })
       .catch((err: unknown) => setRecordingError(storageErrorText(err)));
-  }, []);
+  }, [recording?.samples]);
 
   // Refresh chart history when range changes or every 15s (plus on new packets in live session)
   useEffect(() => {
@@ -603,7 +604,9 @@ export function App() {
 
       {view === 'day' && (
         <main id="main-content" className="mx-auto max-w-[1360px] px-4 py-4 sm:px-6 sm:py-6">
-          <SensorDayPage />
+          <Suspense fallback={<p role="status">กำลังโหลด…</p>}>
+            <SensorDayPage />
+          </Suspense>
         </main>
       )}
 
